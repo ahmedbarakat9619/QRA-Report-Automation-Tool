@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from docx import Document
 from docx.shared import Emu
 from docx.text.paragraph import Paragraph
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from . import docx_ops as X
@@ -73,6 +74,9 @@ class BuildInput:
     records: dict = field(default_factory=dict)              # table kind -> list of dicts (header-driven filling)
     figures: dict = field(default_factory=dict)              # 'Figure N' or caption text -> image path
     figure_keep: list = field(default_factory=list)          # study figures to keep as they are (caption text)
+    conclusions: list = field(default_factory=list)          # generated conclusions (empty = keep)
+    recommendations: list = field(default_factory=list)      # generated recommendations (empty = keep)
+    draft_color: str = 'cyan'                                # highlight of generated (draft) text
 
 
 def inspect_report(path):
@@ -182,7 +186,7 @@ def _fill_worst(caption_el, data, log):
 BULLET = re.compile(r'^\s*([•▪◦●■\-–o])\s*')
 
 
-def _rewrite_list(doc, heading_rx, new_items, label, log, replace_prose=False):
+def _rewrite_list(doc, heading_rx, new_items, label, log, replace_prose=False, highlight=None):
     """Replace the list under the first heading matching heading_rx, keeping its format.
     Works with Word lists, typed bullets ('•') and - with replace_prose - plain paragraphs."""
     for h in X.outline(doc):
@@ -214,12 +218,58 @@ def _rewrite_list(doc, heading_rx, new_items, label, log, replace_prose=False):
         for text in new_items:
             new = X.clone(proto)
             X.set_paragraph_text(new, prefix + text)
+            if highlight:
+                X.highlight_paragraph(new, highlight)
             proto.addprevious(new)
         for it in items:
             it.getparent().remove(it)
         log(f'  {label} rewritten ({len(new_items)} items)')
         return True
     log(f'  ! no "{label}" heading found')
+    return False
+
+
+def _write_section(doc, heading_rx, blocks, label, log, highlight=None):
+    """Replace the text of the section under the first heading matching heading_rx (until the next heading) by
+    blocks [('p', text) | ('li', text)]. Paragraph / list formats are taken from the section itself; tables,
+    pictures and captions are kept."""
+    for h in X.outline(doc):
+        if not re.search(heading_rx, X.clean_heading(h['text']), re.I):
+            continue
+        prose = lst = None
+        old = []
+        el = h['element'].getnext()
+        while el is not None and not (el.tag == X.W_P and X.heading_level(el)):
+            if el.tag == X.W_P and not X.has_drawing(el) and el.find('.//' + qn('w:sectPr')) is None:
+                t = X.p_text(el).strip()
+                if t and X.CAPTION_RE.match(t):
+                    pass
+                elif t:
+                    is_list = el.find('.//' + qn('w:numPr')) is not None or 'list' in X.p_style(el).lower()
+                    if is_list and lst is None:
+                        lst = el
+                    elif not is_list and not BULLET.match(t) and prose is None:
+                        prose = el
+                    old.append(el)
+                else:
+                    old.append(el)
+            el = el.getnext()
+        anchor = h['element']
+        for kind, text in blocks:
+            proto = lst if kind == 'li' and lst is not None else prose if prose is not None else lst
+            if proto is None:
+                new = OxmlElement('w:p')
+            else:
+                new = X.clone(proto)
+            X.set_paragraph_text(new, ('• ' + text) if kind == 'li' and proto is not lst else text)
+            if highlight:
+                X.highlight_paragraph(new, highlight)
+            anchor.addnext(new)
+            anchor = new
+        for o in old:
+            o.getparent().remove(o)
+        log(f'  {label} section rewritten ({len(blocks)} paragraphs, draft highlighted)')
+        return True
     return False
 
 
@@ -258,6 +308,30 @@ def build_report(bi: BuildInput, log=print):
     if bi.objectives:
         _rewrite_list(doc, r'^objectives?$|objectives of the study|study objectives', bi.objectives, 'objectives', log,
                       replace_prose=True)
+
+    # 3b. conclusions and recommendations (draft text from the results, highlighted for review) ----------------
+    if bi.conclusions or bi.recommendations:
+        heads = [X.clean_heading(h['text']) for h in X.outline(doc)]
+        conc_rx = r'^(study |summary (and|&) )?conclusions?$'
+        rec_rx = r'^(study |risk reduction )?recommendations?$|^risk reduction measures$'
+        both_rx = r'conclusions?\s*(and|&|/)\s*recommendations?|recommendations?\s*(and|&|/)\s*conclusions?'
+        has = lambda rx: any(re.search(rx, h, re.I) for h in heads)
+        rec_intro = ('The following risk reduction measures are recommended, listed in the order of the hierarchy '
+                     'of control (EGPC-PSM-GL-010):')
+        conc_blocks = ([('p', 'The main conclusions of the study are:')] + [('li', t) for t in bi.conclusions]
+                       if bi.conclusions else [])
+        rec_blocks = [('p', rec_intro)] + [('li', t) for t in bi.recommendations] if bi.recommendations else []
+        done = False
+        if has(rec_rx) and rec_blocks:
+            done |= _write_section(doc, rec_rx, rec_blocks, 'recommendations', log, bi.draft_color)
+            rec_blocks = []
+        target = conc_rx if has(conc_rx) else both_rx if has(both_rx) else None
+        if target and (conc_blocks or rec_blocks):
+            done |= _write_section(doc, target, conc_blocks + rec_blocks, 'conclusions', log, bi.draft_color)
+        if not done:
+            log('  ! no conclusions / recommendations heading - generated text is in Report Tables.docx')
+        else:
+            todo.append('Conclusions / recommendations: generated draft (highlighted) - review the wording')
 
     # 4. tables ----------------------------------------------------------------------------------------------
     from .smart_tables import fill_by_headers

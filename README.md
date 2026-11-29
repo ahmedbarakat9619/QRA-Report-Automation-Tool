@@ -17,6 +17,17 @@ format, following the Egyptian **EGPC PSM guidelines** (GL-008 QRA, GL-009 FERA,
 * computes leak frequencies (IOGP 434-01 / 434-04), LSIR, IRPA, PLL, building exceedance, major risk
   contributors, ALARP CBA (ICAF) and charts
 * **QA checks** of model, inputs and report, each with its guideline reference
+* **offline expert** (no cloud, no AI service, nothing leaves the PC):
+  * **compliance review** of any report against EGPC-PSM-GL-008 / 009 / 010 (required sections and appendices,
+    assumption register topics, reporting values, criteria, height of interest, weather, hole sizes, action plan,
+    ALARP need from the computed risk, references used for the right purpose and in their current edition), with a
+    compliance score
+  * **draft results discussion, conclusions and recommendations** written from the results; recommendations come
+    from a risk reduction measure knowledge base, driven by the major risk contributors and the exposed work groups,
+    in hierarchy-of-control order, with an **action plan** (GL-008 clause 9); the conclusions section of the report is
+    rewritten with this draft (highlighted in cyan for review)
+  * **knowledge search** in English or Arabic over the guideline requirements, the reference library and the
+    measures
 * portable Windows EXE, works offline
 
 > **Confidentiality:** study files (`.psux`, reports, Excel sheets, logos) are never stored in this repository.
@@ -40,7 +51,8 @@ artifact of the *Build Windows EXE* workflow run (Actions tab).
 | 5 People risk | worker groups ↔ RRPs, manning and exposure → LSIR / IRPA / PLL coloured by EGPC criteria, IRPA chart, building exceedance, ALARP measures and ICAF |
 | 6 Report content | identity texts of the previous report and their new values; figure slots (auto-matched from the figures folder or assigned one by one, with preview); how each table is handled |
 | 7 QA checks | findings with severity, item, message and guideline reference; check any existing report |
-| 8 Generate | full report, appendices, report tables + charts, study data workbook; log and produced files |
+| 8 Expert review | guideline compliance checklist + score of the generated (or any) report; editable draft discussion / conclusions / recommendations and action plan; knowledge search (EN / AR) |
+| 9 Generate | full report, appendices, report tables + charts, study data workbook; log and produced files |
 
 The project is saved as one file (`*.qraproj`); `python -m qra_tool project Study.qraproj` regenerates everything
 without the window.
@@ -69,6 +81,7 @@ figures replaced or left as placeholders, and anything still belonging to the ol
 | study tables not computed (manning, information needs, valve rooms ...) | kept + yellow *REVIEW* note |
 | study figures (contours, footprints, LSIR maps, FN curve, exceedance curves ...) | new image, or yellow *INSERT FIGURE* placeholder |
 | pictures without caption | yellow *REVIEW* note |
+| conclusions / recommendations section | rewritten with the expert draft (cyan highlight), unless disabled on the Expert page |
 | paragraphs still containing words of the previous study | highlighted |
 | table of contents, lists of figures / tables, page numbers | refreshed when Word opens the file |
 
@@ -113,6 +126,7 @@ the study file); the appendix notes state the definition used.
 | R01-R03 | IRPA intolerable / ALARP (CBA required); building exceedance above criteria | GL-008 Annex E, GL-009 8.8.2.3, GL-010 |
 | D01-D03 | report typos (e.g. `5.03E8`), forbidden words, report values not reproduced by SAFETI results | |
 | V01 | revision comparison with the previous appendices | |
+| X01-X07 | compliance review: sections, appendices, assumption register, reporting values, methodology & criteria, references, consistency with the results (ALARP) | GL-008 8.2 / 8.10 / 9, GL-009 8.2 / 8.9, GL-010 8.7 |
 
 ## IOGP frequency library
 

@@ -26,6 +26,7 @@ PAGES = [
     ('People risk', 'Worker groups, LSIR / IRPA / PLL, building exceedance and ALARP'),
     ('Report content', 'Identity replacements, figures and tables of the report'),
     ('QA checks', 'Automatic checks against EGPC guidelines, model consistency and the report'),
+    ('Expert review', 'Guideline compliance review, draft conclusions / recommendations and the knowledge base'),
     ('Generate', 'Produce the report, appendices, tables and the study data workbook'),
 ]
 SEC_COLS = [('psux_name', 'SAFETI name', 'ro', None), ('report_name', 'Report name', 'text', None),
@@ -114,7 +115,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         for fn in (self._page_project, self._page_scope, self._page_model, self._page_freq, self._page_people,
-                   self._page_report, self._page_qa, self._page_generate):
+                   self._page_report, self._page_qa, self._page_expert, self._page_generate):
             self.stack.addWidget(fn())
         self.nav.currentRowChanged.connect(self._goto)
         self.nav.setCurrentRow(0)
@@ -664,11 +665,164 @@ class MainWindow(QMainWindow):
             return
         from ..pipeline import report_check
         self.collect()
-        self.R.findings = [f for f in self.R.findings if not f.check.startswith('D')] + report_check(self.project, self.R, p)
+        self.R.findings = [f for f in self.R.findings if not f.check.startswith(('D', 'X'))] + report_check(self.project, self.R, p)
         self._fill_qa()
         self.statusBar().showMessage('Report checked: ' + os.path.basename(p))
 
-    # ================================================================ 8. generate
+    # ================================================================ 8. expert review
+    def _page_expert(self):
+        w, lay = self._page()
+        c, cl = card('Guideline compliance review',
+                     'Checks a Word report against EGPC-PSM-GL-008 / 009 / 010: required sections and appendices, '
+                     'assumption register topics, reporting values, criteria, references and the ALARP need. '
+                     'Runs offline on this PC.')
+        hl = QHBoxLayout()
+        self.review_doc = FilePicker('file', 'Word (*.docx)', 'Report to review (generated or previous)')
+        hl.addWidget(self.review_doc, 3)
+        hl.addWidget(button('Review report', primary=True, slot=self.review_report))
+        cl.addLayout(hl)
+        sr = QHBoxLayout()
+        self.review_stats = {}
+        for k, lab in (('score', 'Compliance score'), ('Missing', 'Missing'), ('Partial', 'Partial'), ('OK', 'OK')):
+            self.review_stats[k] = stat('-', lab)
+            sr.addWidget(self.review_stats[k])
+        cl.addLayout(sr)
+        fl = QHBoxLayout()
+        fl.addWidget(QLabel('Show'))
+        self.review_filter = QComboBox()
+        self.review_filter.addItems(['Not OK', 'All', 'Missing', 'Partial', 'OK', 'N/A'])
+        self.review_filter.currentTextChanged.connect(self._fill_review)
+        fl.addWidget(self.review_filter)
+        fl.addStretch()
+        cl.addLayout(fl)
+        self.review_table = readonly_table(['Group', 'Item', 'Status', 'Found', 'Clause / use', 'Note'], [])
+        self.review_table.setMinimumHeight(360)
+        self.review_table.setWordWrap(True)
+        cl.addWidget(self.review_table)
+        lay.addWidget(c)
+
+        c, cl = card('Draft text from the results',
+                     'Written by the offline expert from LSIR / IRPA / PLL, contributors, consequence and exceedance '
+                     'results. Edit freely: the edited conclusions and recommendations (one per line) are written '
+                     'into the report (highlighted in cyan for review).')
+        self.write_conc = QCheckBox('Write conclusions and recommendations into the report')
+        self.write_conc.setChecked(True)
+        cl.addWidget(self.write_conc)
+        cl.addWidget(QLabel('Results discussion'))
+        self.disc_edit = QPlainTextEdit()
+        self.disc_edit.setMinimumHeight(150)
+        cl.addWidget(self.disc_edit)
+        g = QHBoxLayout()
+        v1, v2 = QVBoxLayout(), QVBoxLayout()
+        v1.addWidget(QLabel('Conclusions'))
+        self.conc_edit = QPlainTextEdit()
+        self.conc_edit.setMinimumHeight(170)
+        v1.addWidget(self.conc_edit)
+        v2.addWidget(QLabel('Recommendations (hierarchy of control order)'))
+        self.rec_edit = QPlainTextEdit()
+        self.rec_edit.setMinimumHeight(170)
+        v2.addWidget(self.rec_edit)
+        g.addLayout(v1)
+        g.addLayout(v2)
+        cl.addLayout(g)
+        bl = QHBoxLayout()
+        bl.addWidget(button('Regenerate draft from results', slot=self.regenerate_draft))
+        bl.addStretch()
+        cl.addLayout(bl)
+        cl.addWidget(QLabel('Action plan (EGPC-PSM-GL-008 clause 9)'))
+        self.action_table = readonly_table(['No.', 'Recommendation', 'Hierarchy of control', 'Basis', 'Term',
+                                            'Close-out'], [])
+        self.action_table.setMinimumHeight(220)
+        self.action_table.setWordWrap(True)
+        cl.addWidget(self.action_table)
+        lay.addWidget(c)
+
+        c, cl = card('Knowledge base search',
+                     'Ask in English or Arabic: e.g. "reference for ignition probability", "height of interest", '
+                     '"معايير المخاطر الفردية", "caravan risk reduction".')
+        hl = QHBoxLayout()
+        self.kb_query = QLineEdit()
+        self.kb_query.setPlaceholderText('Search the guidelines, references and risk reduction measures…')
+        self.kb_query.returnPressed.connect(self.kb_search)
+        hl.addWidget(self.kb_query, 1)
+        hl.addWidget(button('Search', slot=self.kb_search))
+        cl.addLayout(hl)
+        self.kb_table = readonly_table(['Type', 'Title', 'Content', 'Source'], [])
+        self.kb_table.setMinimumHeight(260)
+        self.kb_table.setWordWrap(True)
+        cl.addWidget(self.kb_table)
+        lay.addWidget(c)
+        return scroll(w)
+
+    REVIEW_COLORS = {'OK': '#E2F0D9', 'Partial': '#FFF2CC', 'Missing': '#F8CBAD', 'N/A': '#EDEDED'}
+
+    def review_report(self):
+        p = self.review_doc.path()
+        if not p:
+            return QMessageBox.warning(self, 'Expert review', 'Select the Word report to review.')
+        if not self.R:
+            return QMessageBox.warning(self, 'Expert review', 'Calculate the study first (QA checks > Re-run checks).')
+        from ..pipeline import compliance_review
+        self.collect()
+        proj, R = self.project, self.R
+        out_dir = proj.paths.get('output_dir') or ''
+        apps = [os.path.join(out_dir, f) for f in os.listdir(out_dir)] if out_dir and os.path.isdir(out_dir) else []
+        self.run_bg(lambda log: compliance_review(proj, R, p, apps), self._show_review, 'Reviewing the report')
+
+    def _show_review(self, rows):
+        from ..knowledge.reviewer import score
+        self._review_rows = rows
+        self.review_stats['score'].num.setText(f'{score(rows):.0f} %')
+        for k in ('Missing', 'Partial', 'OK'):
+            self.review_stats[k].num.setText(str(sum(r['status'] == k for r in rows)))
+        self._fill_review()
+        self.statusBar().showMessage(f'Report reviewed - compliance {score(rows):.0f} %')
+
+    def _fill_review(self, *_):
+        rows = getattr(self, '_review_rows', [])
+        flt = self.review_filter.currentText()
+        rows = [r for r in rows if flt == 'All' or r['status'] == flt or
+                (flt == 'Not OK' and r['status'] in ('Missing', 'Partial'))]
+        fill_readonly(self.review_table, ['Group', 'Item', 'Status', 'Found', 'Clause / use', 'Note'],
+                      [[r['group'], r['item'], r['status'], r['where'], r['clause'], r['note']] for r in rows],
+                      [self.REVIEW_COLORS.get(r['status']) for r in rows])
+        for i, wdt in enumerate((130, 240, 70, 170, 170)):
+            self.review_table.setColumnWidth(i, wdt)
+        self.review_table.resizeRowsToContents()
+
+    def _fill_draft(self, force=False):
+        nar = (self.R.narrative if self.R else None) or {}
+        rep = self.project.report
+        self.disc_edit.setPlainText('\n\n'.join(nar.get('discussion', [])))
+        conc = rep.get('conclusions') if not force else None
+        recs = rep.get('recommendations') if not force else None
+        self.conc_edit.setPlainText('\n'.join(conc or nar.get('conclusions', [])))
+        self.rec_edit.setPlainText('\n'.join(recs or [r['measure'] for r in nar.get('recommendations', [])]))
+        ap = nar.get('action_plan', [])
+        fill_readonly(self.action_table, ['No.', 'Recommendation', 'Hierarchy of control', 'Basis', 'Term',
+                                          'Close-out'],
+                      [[r['No.'], r['Recommendation'], r['Hierarchy of control'], r['Basis'], r['Term'],
+                        r['Close-out']] for r in ap])
+        self.action_table.setColumnWidth(1, 420)
+        self.action_table.setColumnWidth(3, 260)
+        self.action_table.resizeRowsToContents()
+
+    def regenerate_draft(self):
+        self.project.report.pop('conclusions', None)
+        self.project.report.pop('recommendations', None)
+        self._fill_draft(force=True)
+
+    def kb_search(self):
+        from ..knowledge.search import search
+        res = search(self.kb_query.text(), limit=25)
+        fill_readonly(self.kb_table, ['Type', 'Title', 'Content', 'Source'],
+                      [[r['kind'], r['title'], r['text'], r['source']] for r in res])
+        self.kb_table.setColumnWidth(0, 150)
+        self.kb_table.setColumnWidth(1, 230)
+        self.kb_table.setColumnWidth(2, 560)
+        self.kb_table.resizeRowsToContents()
+
+    # ================================================================ 9. generate
     def _page_generate(self):
         w, lay = self._page()
         c, cl = card('Outputs')
@@ -753,6 +907,14 @@ class MainWindow(QMainWindow):
             walk(self.sections_tree.topLevelItem(i))
         if secs:
             P.report['sections'] = secs
+        P.report['write_conclusions'] = self.write_conc.isChecked()
+        nar = (self.R.narrative if self.R else None) or {}
+        for key, ed, gen in (('conclusions', self.conc_edit, nar.get('conclusions', [])),
+                             ('recommendations', self.rec_edit,
+                              [r['measure'] for r in nar.get('recommendations', [])])):
+            lines = [x.strip() for x in ed.toPlainText().splitlines() if x.strip()]
+            if lines and lines != gen:            # keep only real edits; otherwise the draft follows the results
+                P.report[key] = lines
 
     def populate(self):
         """Project -> widgets."""
@@ -778,6 +940,9 @@ class MainWindow(QMainWindow):
         self.replace_table.set_rows(rows)
         self.old_terms.setText(', '.join(P.report.get('old_terms', [])))
         self.check_doc.set_path('')
+        self.write_conc.setChecked(P.report.get('write_conclusions', True))
+        self.conc_edit.setPlainText('\n'.join(P.report.get('conclusions', [])))
+        self.rec_edit.setPlainText('\n'.join(P.report.get('recommendations', [])))
 
     # ================================================================ background jobs
     def run_bg(self, fn, done, label):
@@ -922,6 +1087,9 @@ class MainWindow(QMainWindow):
         fill_readonly(self.cba_table, ['Measure', 'ICAF [US$]', 'Decision'],
                       [[r['Measure'], f"{r['ICAF [US$]']:,.0f}" if r['ICAF [US$]'] else '-', r['Decision']] for r in R.cba])
         self._fill_qa()
+        self._fill_draft()
+        if R.checklist:
+            self._show_review(R.checklist)
         n = {k: sum(f.severity == k for f in R.findings) for k in ('ERROR', 'WARNING')}
         self.statusBar().showMessage(f"Calculated - QA: {n['ERROR']} errors, {n['WARNING']} warnings")
 
@@ -940,6 +1108,8 @@ class MainWindow(QMainWindow):
             files, R = res
             self.gen_btn.setEnabled(True)
             self._show_results(R)
+            if files.get('Report'):
+                self.review_doc.set_path(files['Report'])
             for k, p in files.items():
                 it = QListWidgetItem(f'{k}  —  {os.path.basename(p)}')
                 it.setData(Qt.UserRole, p)

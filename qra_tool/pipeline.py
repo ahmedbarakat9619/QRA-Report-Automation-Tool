@@ -44,6 +44,8 @@ class Results:
     cba: list = field(default_factory=list)
     findings: list = field(default_factory=list)
     understanding: object = None
+    narrative: dict = field(default_factory=dict)      # expert draft text: discussion, conclusions, recommendations
+    checklist: list = field(default_factory=list)      # guideline compliance review of the report
 
 
 _CACHE = {}
@@ -121,13 +123,45 @@ def compute(project: Project, log=print):
             f.append(V.Finding('WARNING', 'F01', r['Section'], 'Leak frequency is zero: no pipeline size/length or parts '
                                'count given for this section.'))
     R.findings = f
+    R.narrative = expert_text(R, project)
     return R
 
 
-def report_check(project, R, report_docx):
-    """QA of an existing / generated Word report against the computed results."""
+def expert_text(R, project):
+    """Draft results discussion / conclusions / recommendations / action plan from the offline expert."""
+    from .knowledge import narrative as N
+    try:
+        recs = N.recommendations(R, project, R.understanding, limit=project.report.get('max_recommendations', 12))
+        return {'discussion': N.results_discussion(R, project), 'conclusions': N.conclusions(R, project),
+                'recommendations': recs, 'action_plan': N.action_plan(recs, 'design' if 'phase.new' in set(
+                    getattr(R.understanding, 'facts', []) or []) else 'operation'),
+                'alarp_needed': N.alarp_needed(R, project)}
+    except Exception as e:                       # the draft text must never stop the calculation
+        return {'error': str(e)}
+
+
+def study_type(project, R=None):
+    U = getattr(R, 'understanding', None)
+    return project.scope.get('study_type_override') or getattr(U, 'study_type', None) or 'QRA + FERA'
+
+
+def compliance_review(project, R, report_docx, appendix_files=None):
+    """Guideline compliance checklist of a report (EGPC-PSM-GL-008/009/010) -> rows; also stored in R.checklist."""
+    from .knowledge import reviewer as RV
+    reg = next((f for f in (appendix_files or []) if re.search(r'appendix a\b', os.path.basename(f), re.I)), None)
+    R.checklist = RV.checklist(report_docx, study_type(project, R), R, project, appendix_files, reg)
+    return R.checklist
+
+
+def report_check(project, R, report_docx, appendix_files=None):
+    """QA of an existing / generated Word report against the computed results and the guidelines."""
+    from .knowledge import reviewer as RV
     inp = project.inputs()
     out = V.check_report_text(report_docx, inp['forbidden_words'])
+    try:
+        out += RV.findings(compliance_review(project, R, report_docx, appendix_files), V.Finding)
+    except Exception as e:
+        out.append(V.Finding('WARNING', 'X00', os.path.basename(report_docx), f'Compliance review failed: {e}'))
     if R.rrp:
         computed, groups_of = {}, {}
         for w in inp['workers']:
@@ -268,7 +302,7 @@ def generate(project: Project, log=print, R=None, outputs=('appendices', 'tables
 
     if 'report' in outputs and project.paths.get('base_report') and os.path.exists(project.paths['base_report']):
         files['Report'] = build_full_report(project, R, out_dir, log)
-        R.findings += report_check(project, R, files['Report'])
+        R.findings += report_check(project, R, files['Report'], [v for k, v in files.items() if k.startswith('Appendix')])
 
     if 'data' in outputs:
         files['Study data'] = _data_workbook(R, out_dir)
@@ -375,7 +409,12 @@ def build_full_report(project, R, out_dir, log=print):
                     objectives=([o for o in project.scope.get('objectives', []) if o.strip()] or
                                 gen_objectives(R.understanding or understand_project(project, R.P)))
                     if project.scope.get('rewrite_objectives', True) else [],
-                    tables=report_table_rows(R), records=report_records(R, project), figures=figs, figure_keep=project.report.get('figure_keep', []))
+                    tables=report_table_rows(R), records=report_records(R, project), figures=figs,
+                    figure_keep=project.report.get('figure_keep', []))
+    if project.report.get('write_conclusions', True) and R.narrative and 'error' not in R.narrative:
+        bi.conclusions = project.report.get('conclusions') or list(R.narrative.get('conclusions', []))
+        bi.recommendations = project.report.get('recommendations') or [r['measure'] for r in
+                                                                         R.narrative.get('recommendations', [])]
     log('Building report from ' + os.path.basename(base))
     todo = build_report(bi, log=log)
     for t in todo:
@@ -426,6 +465,22 @@ def _tables_doc(project, R, charts, out_dir):
     for title, img in charts.items():
         add_heading(doc, title)
         doc.add_picture(img, width=Cm(22))
+    nar = R.narrative or {}
+    if nar.get('discussion'):
+        add_heading(doc, 'Results discussion (draft)', 'Generated from the study results - review before use')
+        for t in nar['discussion']:
+            doc.add_paragraph(t)
+    if nar.get('conclusions'):
+        add_heading(doc, 'Conclusions (draft)')
+        for t in nar['conclusions']:
+            doc.add_paragraph(t, style='List Bullet') if 'List Bullet' in [s.name for s in doc.styles] \
+                else doc.add_paragraph('• ' + t)
+    if nar.get('action_plan'):
+        add_heading(doc, 'Recommendations and action plan (draft)', 'EGPC-PSM-GL-008 clause 9; hierarchy of control '
+                                                                    'per EGPC-PSM-GL-010 / ST-001')
+        add_table(doc, ['No.', 'Recommendation', 'Hierarchy of control', 'Basis', 'Term', 'Close-out', 'Action party'],
+                  [[str(r['No.']), r['Recommendation'], r['Hierarchy of control'], r['Basis'], r['Term'],
+                    r['Close-out'], r['Action party']] for r in nar['action_plan']])
     path = os.path.join(out_dir, 'Report Tables.docx')
     doc.save(path)
     return path
@@ -456,6 +511,15 @@ def _data_workbook(R, out_dir):
     _sheet(wb, 'Exceedance', R.exceed)
     _sheet(wb, 'Major contributors', R.contrib)
     _sheet(wb, 'ALARP CBA', R.cba)
+    if R.checklist:
+        ws = _sheet(wb, 'Compliance review', R.checklist,
+                    ['group', 'item', 'status', 'where', 'clause', 'note', 'severity'])
+        fills = {'OK': 'C6EFCE', 'Partial': 'FFEB9C', 'Missing': 'FFC7CE'}
+        for row in ws.iter_rows(min_row=2):
+            if row[2].value in fills:
+                row[2].fill = PatternFill('solid', fgColor=fills[row[2].value])
+    if (R.narrative or {}).get('action_plan'):
+        _sheet(wb, 'Action plan', R.narrative['action_plan'])
     path = os.path.join(out_dir, 'Study Data.xlsx')
     wb.save(path)
     return path

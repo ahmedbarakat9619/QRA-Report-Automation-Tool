@@ -1,0 +1,319 @@
+"""Compliance review of a QRA / FERA Word report against the EGPC guidelines (offline, CRS style).
+
+checklist(...) returns rows {group, item, status, where, clause, note, severity}; status is one of
+'OK', 'Partial', 'Missing', 'N/A'. findings(...) turns the non-OK rows into validation Findings.
+"""
+import os
+import re
+
+from . import guidelines as G
+
+STATUS_OK, STATUS_PARTIAL, STATUS_MISSING, STATUS_NA = 'OK', 'Partial', 'Missing', 'N/A'
+
+
+# ------------------------------------------------------------------------------------------------ document reading
+class DocText:
+    """Headings, paragraphs (body + tables) and section texts of a Word document."""
+
+    def __init__(self, path):
+        from docx import Document
+        from ..report import docx_ops as X
+        self.path = path
+        doc = Document(path)
+        self.blocks = []                    # (kind, level, text)   kind: 'h' heading, 'p' paragraph, 'toc'
+        body = doc.element.body
+        for el in body.iter(X.W_P):
+            t = X.p_text(el).strip()
+            if not t:
+                continue
+            lv = X.heading_level(el)
+            st = X.p_style(el).lower()
+            if lv:
+                self.blocks.append(('h', lv, X.clean_heading(t)))
+            elif st.startswith('toc') or 'tableoffigures' in st:
+                self.blocks.append(('toc', 0, re.sub(r'\s*\.{2,}.*$|\s+\d+\s*$', '', X.clean_heading(t))))
+            else:
+                bold = all(r.find('.//' + X.qn('w:b')) is not None for r in el.iter(X.W_R)
+                           if (r.findtext('.//' + X.W_T) or '').strip()) and len(t) < 90
+                self.blocks.append(('b' if bold else 'p', 0, t))
+        self.headings = [G.norm(t) for k, _, t in self.blocks if k == 'h']
+        self.toc = [G.norm(t) for k, _, t in self.blocks if k in ('toc', 'b')]
+        self.paras = [G.norm(t) for k, _, t in self.blocks if k in ('p', 'b')]
+        self.text = '\n'.join(G.norm(t) for _, _, t in self.blocks)
+
+    def section(self, rx):
+        """Text under the first heading matching rx (until the next heading of the same or a higher level)."""
+        out, lv = None, None
+        for k, level, t in self.blocks:
+            if k == 'h':
+                if out is not None and level <= lv:
+                    break
+                if out is None and re.search(rx, G.norm(t)):
+                    out, lv = [], level
+                    continue
+            if out is not None:
+                out.append(G.norm(t))
+        return '\n'.join(out) if out is not None else None
+
+
+def _find(doc, rx):
+    """'heading' | 'toc' | 'text' | None: where the item is recognised."""
+    if any(re.search(rx, h) for h in doc.headings):
+        return 'heading'
+    if any(re.search(rx, h) for h in doc.toc):
+        return 'toc'
+    if re.search(rx, doc.text):
+        return 'text'
+    return None
+
+
+def _row(group, item, status, where='', clause='', note='', severity='WARNING'):
+    return {'group': group, 'item': item, 'status': status, 'where': where, 'clause': clause, 'note': note,
+            'severity': severity if status in (STATUS_MISSING, STATUS_PARTIAL) else 'INFO'}
+
+
+# ------------------------------------------------------------------------------------------------ checks
+def _sections(doc, study_type, alarp):
+    rows = []
+    for title, rx, need, clause in G.required_sections(study_type, alarp):
+        where = _find(doc, rx)
+        sev = 'ERROR' if need == 'alarp' else 'WARNING' if need in ('always', 'qra') else 'INFO'
+        if where == 'heading':
+            rows.append(_row('Report sections', title, STATUS_OK, 'heading', clause))
+        elif where == 'toc':
+            rows.append(_row('Report sections', title, STATUS_OK, 'title (no heading style)', clause))
+        elif need == 'if_required' and not where:
+            rows.append(_row('Report sections', title, STATUS_NA, '', clause, 'only if required by the scope'))
+        elif where == 'text':
+            rows.append(_row('Report sections', title, STATUS_PARTIAL, 'mentioned in the text only', clause,
+                             'add a dedicated section', sev))
+        else:
+            note = ('risk falls in the ALARP region: the ALARP demonstration is required (EGPC-PSM-GL-010)'
+                    if need == 'alarp' else 'required section not found')
+            rows.append(_row('Report sections', title, STATUS_MISSING, '', clause, note, sev))
+    return rows
+
+
+def _appendices(doc, study_type, appendix_files):
+    rows = []
+    names = [G.norm(os.path.basename(f)) for f in (appendix_files or [])]
+    lines = [l for l in doc.text.split('\n') if 'appendi' in l or 'annex' in l] + names
+    for title, rx, need, letter, clause in G.required_appendices(study_type):
+        hit = next((l for l in lines if re.search(rx, l)), None)
+        if hit:
+            rows.append(_row('Appendices', title, STATUS_OK, hit[:70], clause))
+        else:
+            note = f'generated by the tool as Appendix {letter}' if letter else 'prepare from the study documents'
+            rows.append(_row('Appendices', title, STATUS_MISSING, '', clause, note))
+    return rows
+
+
+def _register(doc, study_type, register_text=None):
+    rows = []
+    txt = register_text or doc.section(r'assumption') or ''
+    src = 'assumption register' if register_text else 'assumptions section' if txt else ''
+    if not txt:
+        return [_row('Assumption register', 'Assumption register', STATUS_MISSING, '', G.REGISTER_CLAUSE,
+                     'no assumption register / section found; Appendix A is generated by the tool')]
+    for title, rx, need in G.register_topics(study_type):
+        if re.search(rx, txt):
+            rows.append(_row('Assumption register', title, STATUS_OK, src, G.REGISTER_CLAUSE))
+        elif need == 'optional':
+            rows.append(_row('Assumption register', title, STATUS_NA, src, G.REGISTER_CLAUSE, 'if required'))
+        else:
+            rows.append(_row('Assumption register', title, STATUS_MISSING, src, G.REGISTER_CLAUSE,
+                             'topic required in the assumption register'))
+    return rows
+
+
+def _value_rx(v, unit_rx):
+    s = f'{v:g}'.replace('.', r'\.')
+    return rf'(?<![\d.]){s}\s*(?:{unit_rx})'
+
+
+def _overpressure_found(text, mbar):
+    forms = [_value_rx(mbar, 'mbar|mbarg|millibar'), _value_rx(mbar / 1000, 'bar|barg')]
+    return any(re.search(f, text) for f in forms)
+
+
+def _technical(doc, study_type, alarp):
+    kinds = G.study_kinds(study_type)
+    rows = []
+    text = doc.text
+    r = G.rule('radiation_levels')
+    miss = [v for v in r['values'] if not re.search(_value_rx(v, 'kw'), text)]
+    rows.append(_row('Reporting values', 'Thermal radiation levels (kW/m2)', STATUS_OK if not miss else
+                     STATUS_PARTIAL if len(miss) < len(r['values']) else STATUS_MISSING, '', r['clause'],
+                     'not found: ' + ', '.join(f'{v:g}' for v in miss) if miss else r['text']))
+    for rid, k in (('overpressure_qra', 'QRA'), ('overpressure_fera', 'FERA')):
+        if k not in kinds:
+            continue
+        r = G.rule(rid)
+        miss = [v for v in r['values'] if not _overpressure_found(text, v)]
+        rows.append(_row('Reporting values', f'Overpressure levels ({k}, mbar)', STATUS_OK if not miss else
+                         STATUS_PARTIAL if len(miss) < len(r['values']) else STATUS_MISSING, '', r['clause'],
+                         'not found: ' + ', '.join(f'{v:g}' for v in miss) if miss else r['text']))
+    checks = [('dispersion', 'Dispersion to UFL / LFL / 50 % LFL', None),
+              ('height', 'Height of interest (1 m for people)', None),
+              ('weather', 'Weather categories (at least two)', None),
+              ('hole_sizes', 'Hole size categories', None),
+              ('ignition', 'Ignition probability basis (IOGP 434-06)', None),
+              ('vulnerability', 'Human vulnerability basis', 'QRA'),
+              ('criteria_ir', 'Individual risk criteria (1E-03 workers / 1E-04 public)', 'QRA'),
+              ('criteria_fn', 'Societal risk F-N criteria', 'QRA'),
+              ('criteria_fera', 'FERA exceedance criteria', 'FERA'),
+              ('hoc', 'Hierarchy of control for the RRMs', None),
+              ('action_plan', 'Action plan (short / long term, risk register)', None)]
+    if alarp:
+        checks += [('alarp_report', 'ALARP demonstration documented', None),
+                   ('alarp_cba', 'Cost-benefit analysis (ICAF bands)', None),
+                   ('decision_context', 'ALARP decision context (A / B / C)', None)]
+    for rid, label, need in checks:
+        if need and need not in kinds:
+            continue
+        r = G.rule(rid)
+        ok = re.search(r['rx'], text)
+        part = not ok and r.get('partial_rx') and re.search(r['partial_rx'], text)
+        rows.append(_row('Methodology & criteria', label, STATUS_OK if ok else STATUS_PARTIAL if part else
+                         STATUS_MISSING, part.group(0)[:60] if part else '', r['clause'],
+                         '' if ok else ('found a different basis - confirm / justify. ' if part else '') + r['text'],
+                         'ERROR' if rid.startswith('alarp') else 'WARNING'))
+    m = re.search(r'(safeti|phast)[^\n]{0,40}?(\d+(\.\d+)+)', text)
+    rows.append(_row('Methodology & criteria', 'Software name and version', STATUS_OK if m else
+                     STATUS_PARTIAL if re.search(r'safeti|phast', text) else STATUS_MISSING,
+                     m.group(0)[:50] if m else '', 'EGPC-PSM-GL-008 8.2', '' if m else
+                     'state the software, its version and licence'))
+    return rows
+
+
+def _year_before(par, rx_ref, year):
+    for m in re.finditer(rx_ref, par):
+        tail = par[m.end(): m.end() + 120]
+        y = re.search(r'\b(19[89]\d|20[0-2]\d)\b', tail)
+        if y and int(y.group(1)) < year:
+            return int(y.group(1))
+    return None
+
+
+def _references(doc, study_type, alarp):
+    kinds = G.study_kinds(study_type)
+    rows = []
+    reftext = doc.section(r'reference') or ''
+    text = doc.text
+    for key, ref in G.REFERENCES.items():
+        need = ref.get('need')
+        required = need == 'always' or (need == 'qra' and 'QRA' in kinds) or (need == 'fera' and 'FERA' in kinds) \
+            or (need == 'alarp' and alarp)
+        in_refs = bool(reftext) and re.search(ref['rx'], reftext)
+        anywhere = re.search(ref['rx'], text)
+        topic = ref.get('topic_rx') and re.search(ref['topic_rx'], text)
+        if required or topic:
+            if in_refs:
+                rows.append(_row('References', key, STATUS_OK, 'reference list', ref['use']))
+            elif anywhere:
+                rows.append(_row('References', key, STATUS_PARTIAL, 'cited in the text only', ref['use'],
+                                 'add to the reference list: ' + ref['cite'], 'INFO'))
+            else:
+                why = 'required reference' if required else f'the report discusses {ref["use"]}'
+                rows.append(_row('References', key, STATUS_MISSING, '', ref['use'],
+                                 f'{why}; cite: {ref["cite"]}', 'WARNING' if required else 'INFO'))
+        elif anywhere and ref.get('edition'):
+            pass
+        y = ref.get('edition') and anywhere and _year_before(text, ref['rx'], int(ref['edition']))
+        if y:
+            rows.append(_row('References', f'{key} edition', STATUS_PARTIAL, f'{y} edition cited', ref['use'],
+                             f'a newer edition is available: {ref["cite"]}', 'INFO'))
+    for par in doc.paras:
+        for ctx, wrong, right in G.MISUSE:
+            if re.search(G.REFERENCES[wrong]['rx'], par) and re.search(ctx, par) and \
+                    not re.search(G.REFERENCES[right]['rx'], par):
+                # only when the wrong reference is the one cited for this topic (same sentence)
+                for sent in re.split(r'(?<=[.;])\s', par):
+                    if re.search(G.REFERENCES[wrong]['rx'], sent) and re.search(ctx, sent):
+                        rows.append(_row('References', f'{wrong} cited for {ctx.split("|")[0]}', STATUS_PARTIAL,
+                                         sent[:90], G.REFERENCES[right]['use'],
+                                         f'{right} is the reference for this topic ({G.REFERENCES[right]["cite"]})'))
+                        break
+    seen, out = set(), []
+    for r in rows:
+        k = (r['item'], r['where'])
+        if k not in seen:
+            seen.add(k)
+            out.append(r)
+    return out
+
+
+def _results(doc, R, project):
+    """Consistency of the report with the computed risk results."""
+    if R is None or not getattr(R, 'people', None):
+        return []
+    from .narrative import risk_regions
+    rows = []
+    reg = risk_regions(R, project)
+    if reg['ALARP'] or reg['Intolerable']:
+        names = ', '.join(r['Work group'] for k in ('Intolerable', 'ALARP') for r in reg[k])
+        ok = _find(doc, r'alarp') in ('heading', 'toc')
+        rows.append(_row('Results consistency', 'ALARP demonstration for ' + names[:80],
+                         STATUS_OK if ok else STATUS_MISSING, '', 'EGPC-PSM-GL-010',
+                         '' if ok else 'the computed risk of these work groups is in the ALARP region', 'ERROR'))
+        rrm = re.search(r'risk reduction measure|\brrm', doc.text)
+        rows.append(_row('Results consistency', 'Risk reduction measures for the ALARP region',
+                         STATUS_OK if rrm else STATUS_MISSING, '', 'EGPC-PSM-GL-008 8.8 / GL-010',
+                         '' if rrm else 'list the RRMs considered and their ALARP evaluation', 'WARNING'))
+    if reg['Intolerable']:
+        rows.append(_row('Results consistency', 'Intolerable risk', STATUS_MISSING, '', 'EGPC-PSM-GL-008 Annex E',
+                         'computed risk exceeds the intolerable limit: mandatory risk reduction', 'ERROR'))
+    concl = doc.section(r'conclusion|summary') or ''
+    if not reg['Intolerable'] and re.search(r'(is|are|was|were) (in the )?intolerable(?! if| when| where)', concl):
+        rows.append(_row('Results consistency', 'Report states an intolerable risk', STATUS_PARTIAL, '',
+                         'EGPC-PSM-GL-008 Annex E', 'the computed results show no intolerable risk - check the text',
+                         'WARNING'))
+    return rows
+
+
+# ------------------------------------------------------------------------------------------------ public API
+def checklist(report_docx, study_type='QRA + FERA', R=None, project=None, appendix_files=None,
+              register_docx=None):
+    doc = DocText(report_docx)
+    alarp = True
+    if R is not None and getattr(R, 'people', None):
+        from .narrative import alarp_needed
+        alarp = alarp_needed(R, project)
+    reg_text = None
+    if register_docx and os.path.exists(register_docx):
+        try:
+            reg_text = DocText(register_docx).text
+        except Exception:
+            reg_text = None
+    rows = []
+    rows += _sections(doc, study_type, alarp)
+    rows += _appendices(doc, study_type, appendix_files)
+    rows += _register(doc, study_type, reg_text)
+    rows += _technical(doc, study_type, alarp)
+    rows += _references(doc, study_type, alarp)
+    rows += _results(doc, R, project)
+    return rows
+
+
+CHECK_CODES = {'Report sections': 'X01', 'Appendices': 'X02', 'Assumption register': 'X03',
+               'Reporting values': 'X04', 'Methodology & criteria': 'X05', 'References': 'X06',
+               'Results consistency': 'X07'}
+
+
+def findings(rows, Finding):
+    out = []
+    for r in rows:
+        if r['status'] in (STATUS_OK, STATUS_NA):
+            continue
+        msg = f"{r['status']}: {r['note']}" if r['note'] else r['status']
+        out.append(Finding(r['severity'], CHECK_CODES.get(r['group'], 'X00'), r['item'], msg, r['clause']))
+    return out
+
+
+def score(rows):
+    """Compliance score in % (OK = 1, Partial = 0.5; N/A excluded)."""
+    rel = [r for r in rows if r['status'] != STATUS_NA]
+    if not rel:
+        return 100.0
+    return 100.0 * sum(1 if r['status'] == STATUS_OK else 0.5 if r['status'] == STATUS_PARTIAL else 0
+                       for r in rel) / len(rel)

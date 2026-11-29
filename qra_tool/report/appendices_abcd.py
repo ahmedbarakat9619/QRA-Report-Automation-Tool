@@ -281,31 +281,74 @@ def appendix_a(P, project, out, template=None, profile=None, replace_map=None, o
         SH = None
         doc = new_document(landscape=False, title='APPENDIX A: QRA & FERA ASSUMPTION REGISTER',
                            footer='APPENDIX A: ASSUMPTION REGISTER', profile=profile)
-    rows = [
-        ['Failure cases', 'Hole sizes per EGPC-PSM-GL-008 8.3: small 1-10 mm, medium 10-50 mm, large 50-150 mm, '
-                          'rupture > 150 mm (full bore).', 'EGPC-PSM-GL-008'],
-        ['Isolatable sections', '; '.join(facts.get('isolatable', [])) or '[TO BE COMPLETED]', 'IOGP 434-01'],
-        ['Leak frequencies', ' '.join(facts['leak frequenc']), 'IOGP 434-01, 434-04'],
-        ['Representative process parameters', ' '.join(facts.get('representative process', [])) or '[TO BE COMPLETED]',
+    hz = {}
+    if P is not None:
+        try:
+            from ..scope import model_hazards
+            hz = model_hazards(P)
+        except Exception:
+            hz = {}
+    outcomes = [n for k, n in (('jet', 'jet fire'), ('flash', 'flash fire'), ('explosion', 'vapour cloud explosion'),
+                               ('fireball', 'fireball'), ('pool', 'pool fire'), ('toxic', 'toxic dispersion'))
+                if hz.get(k)]
+    tbc = '[TO BE COMPLETED]'
+    rows = [   # one row per topic of EGPC-PSM-GL-008 / GL-009 clause 8.2
+        ['Failure case definition', 'Hole sizes per EGPC-PSM-GL-008 8.3: small 1-10 mm, medium 10-50 mm, large '
+                                    '50-150 mm, rupture > 150 mm (full bore); representative hole per category.',
+         'EGPC-PSM-GL-008 8.3'],
+        ['Parts count / isolatable sections', '; '.join(facts.get('isolatable', [])) or tbc,
+         'P&IDs, IOGP 434-01'],
+        ['Release location and orientation', 'Releases located at the equipment of each isolatable section, '
+                                             'horizontal in the wind direction at 1 m elevation unless stated. '
+                                             '[CONFIRM]', 'EGPC-PSM-GL-008 8.2'],
+        ['Material composition', 'Stream composition per heat and material balance: ' + tbc, 'Project data'],
+        ['Discharge modelling', 'Release rate and duration from the SAFETI discharge models with the isolatable '
+                                'inventory; isolation / ESD time: ' + tbc, 'DNV SAFETI'],
+        ['Physical effects / potential outcomes', ('Outcomes modelled: ' + ', '.join(outcomes) + '.') if outcomes
+         else tbc, 'EGPC-PSM-GL-008 Annex A'],
+        ['Impact assessment criteria', ' '.join(facts.get('impact assessment', [])) + ' Probit functions for thermal '
+                                       'radiation and IOGP 434-14 overpressure vulnerability.',
+         'IOGP 434-14, EGPC-PSM-GL-008 Annex B'],
+        ['Height of interest for consequence results', 'Effects on people at 1 m above ground; building ingress at '
+                                                       'the opening heights (2 m / 3 m when unknown). [CONFIRM]',
+         'EGPC-PSM-GL-008 8.4.3'],
+        ['Indoor / outdoor vulnerability', 'SAFETI indoor and outdoor vulnerability parameters for people. [CONFIRM]',
+         'IOGP 434-14'],
+        ['Representative process parameters', ' '.join(facts.get('representative process', [])) or tbc,
          'Project data'],
-        ['Meteorological data', ' '.join(facts.get('meteorolog', [])) + ' Probabilities per wind direction: '
-                                '[TO BE COMPLETED]', 'EGPC-PSM-GL-008 8.6.3'],
-        ['Ignition probability', 'IOGP 434-06 ignition probability look-up correlations; immediate ignition per UKOOA.',
-         'IOGP 434-06'],
-        ['Impact criteria', ' '.join(facts.get('impact assessment', [])) + ' Probit functions for thermal radiation and '
-                            'IOGP 434-14 overpressure vulnerability.', 'IOGP 434-14, EGPC-PSM-GL-008 Annex B'],
-        ['Risk criteria', 'Individual risk: workers 1E-3/yr, public 1E-4/yr, broadly acceptable 1E-6/yr; societal risk '
-                          'F-N lines F = 2E-4 / 2E-6 at N = 50, slope -1.', 'EGPC-PSM-GL-008 Annex E'],
-        ['FERA criteria', 'Exceedance 1E-4/yr (onsite buildings, PFP/AFP, EER), 1E-5/yr accommodation, 1E-6/yr public '
-                          'residential.', 'EGPC-PSM-GL-009 8.7, 8.8'],
+        ['Leak frequencies and hole sizes', ' '.join(facts['leak frequenc']), 'IOGP 434-01, 434-04'],
+        ['Event trees', 'SAFETI event trees: immediate / delayed ignition, jet / pool fire, flash fire and explosion '
+                        'branches.', 'EGPC-PSM-GL-008 Annex C'],
+        ['Ignition probability', 'IOGP 434-06 ignition probability look-up correlations; on-site ignition sources '
+                                 'with probability 1 when inside the flammable cloud.', 'IOGP 434-06'],
+        ['Explosion modelling (congestion, VCE)', 'Congested regions and explosion model (Multi-Energy / BST) '
+                                                  'with confinement assumptions: ' + tbc, 'EGPC-PSM-GL-009'],
+        ['Manning distribution', tbc + ' building list, shifts and manning per work group.', 'Client data'],
+        ['Meteorological data', ' '.join(facts.get('meteorolog', [])) + ' Probabilities per wind direction: ' + tbc,
+         'EGPC-PSM-GL-008 8.6.3'],
+        ['Modification factors / judgemental assumptions', 'No management / modification factors applied to the '
+                                                           'generic frequencies. [CONFIRM]', 'EGPC-PSM-GL-008 8.2'],
+        ['Risk calculation', 'SAFETI risk grid; LSIR at the risk ranking points, IRPA = LSIR x exposure, '
+                             'PLL = IRPA x manning.', 'EGPC-PSM-GL-008 8.7'],
+        ['Risk acceptance criteria', 'Individual risk: workers 1E-3/yr, public 1E-4/yr, broadly acceptable 1E-6/yr; '
+                                     'F-N lines F = 2E-4 / 2E-6 at N = 50, slope -1. FERA exceedance 1E-4/yr (onsite '
+                                     'buildings, PFP/AFP, EER), 1E-5/yr accommodation, 1E-6/yr public.',
+         'EGPC-PSM-GL-008 Annex E, GL-009 8.7'],
+        ['Vulnerability of plant / structures', 'Escalation and impairment thresholds (e.g. 37.5 kW/m2 for PFP/AFP, '
+                                                'overpressure on structures).', 'IOGP 434-15, EGPC-PSM-GL-009 8.8'],
         ['ALARP', 'ICAF bands 0.1 / 1 / 10 MUS$.', 'EGPC-PSM-GL-010 Table 6'],
-        ['Manning', '[TO BE COMPLETED: building list, shifts and manning]', 'Client data'],
-        ['Software', ' '.join(facts.get('software', ['DNV SAFETI'])), '-'],
+        ['Sensitivity analysis', 'Not required by the scope unless stated. [CONFIRM]', 'EGPC-PSM-GL-008 8.2'],
+        ['Study deliverables', 'QRA / FERA report with Appendices A (assumptions), B (isolatable sections), '
+                               'C (parts count), D (release frequency), E (dispersion), F (thermal radiation), '
+                               'G (explosion).', 'EGPC-PSM-GL-008 8.10'],
+        ['Software name / version / licence', ' '.join(facts.get('software', ['DNV SAFETI'])) +
+         ' Version / licence: ' + tbc, '-'],
+        ['References', 'EGPC-PSM-GL-008, GL-009, GL-010; IOGP 434-01, 434-04, 434-06, 434-14.', '-'],
     ]
     if SH:
         SH.add_table(doc, [['Topic', 'Assumption', 'Reference']], rows, alternate=False, weights=[1, 3.2, 1.2])
     else:
         add_table(doc, ['Topic', 'Assumption', 'Reference'], rows)
-    todo += [f'Appendix A - {r[0]}' for r in rows if 'TO BE COMPLETED' in r[1]]
+    todo += [f'Appendix A - {r[0]}' for r in rows if 'TO BE COMPLETED' in r[1] or 'CONFIRM' in r[1]]
     doc.save(out)
     return ('company template' if SH else 'built-in'), todo
