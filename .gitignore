@@ -1,0 +1,21 @@
+# --- Study data must never be committed (client confidential) ---
+studies/
+data_local/
+output/
+*.psux
+*.psu
+*.docx
+*.xlsx
+*.xls
+*.pdf
+*.zip
+!qra_tool/report/assets/*.docx
+
+# Python / build
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
