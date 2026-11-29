@@ -258,7 +258,7 @@ def _cell_width(tc, w):
     return tcpr
 
 
-def rebuild_table(table, header_rows, body_rows, first_col_weight=2.0, alternate=True):
+def rebuild_table(table, header_rows, body_rows, first_col_weight=2.0, alternate=True, total_width=None, weights=None):
     """Rebuild `table` with any number of columns, reusing its header / body cell formatting.
 
     header_rows: list of rows (list of str); equal neighbours in a header row are merged horizontally and equal
@@ -281,9 +281,9 @@ def rebuild_table(table, header_rows, body_rows, first_col_weight=2.0, alternate
         body_trs = body_trs[:1]
     rpr_head, rpr_body = _first_rpr([head_tr]), _first_rpr(body_trs)
     grid = tbl.find(qn('w:tblGrid'))
-    total = sum(int(g.get(qn('w:w')) or 0) for g in grid.findall(qn('w:gridCol'))) or 9000
+    total = total_width or sum(int(g.get(qn('w:w')) or 0) for g in grid.findall(qn('w:gridCol'))) or 9000
     ncols = max(len(r) for r in header_rows + body_rows)
-    weights = [first_col_weight] + [1.0] * (ncols - 1)
+    weights = list(weights) if weights and len(weights) == ncols else [first_col_weight] + [1.0] * (ncols - 1)
     widths = [total * w / sum(weights) for w in weights]
     for g in grid.findall(qn('w:gridCol')):
         grid.remove(g)

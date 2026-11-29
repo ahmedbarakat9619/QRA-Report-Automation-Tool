@@ -324,9 +324,10 @@ ALWAYS = r'introduction|objective|scope|methodology|reference|recommendation|con
 
 def recommend_sections(outline, U, section_names=()):
     names = [re.sub(r'[^a-z0-9]', '', n.lower()) for n in section_names if n]
+    from ..report.docx_ops import clean_heading
     out = []
     for h in outline:
-        t = h['text'].lower()
+        t = clean_heading(h['text']).lower()
         include, reason = True, ''
         if re.search(ALWAYS, t):
             reason = 'required report section'

@@ -165,7 +165,7 @@ class MainWindow(QMainWindow):
         self.path_pickers = {}
         spec = [('psux', 'SAFETI study (.psux)', 'file', 'SAFETI (*.psux)'),
                 ('rrp_export', 'Risk ranking export (.xlsx)', 'file', 'Excel (*.xlsx)'),
-                ('base_report', 'Previous report = company template (.docx)', 'file', 'Word (*.docx)'),
+                ('base_report', 'Company template report (.docx) - look + structure', 'file', 'Word (*.docx)'),
                 ('appendix_templates', 'Previous appendices folder', 'dir', ''),
                 ('figures_dir', 'Figures folder (SAFETI images)', 'dir', ''),
                 ('output_dir', 'Output folder', 'dir', '')]

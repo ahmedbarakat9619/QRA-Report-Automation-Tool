@@ -45,6 +45,19 @@ artifact of the *Build Windows EXE* workflow run (Actions tab).
 The project is saved as one file (`*.qraproj`); `python -m qra_tool project Study.qraproj` regenerates everything
 without the window.
 
+### Company template
+
+Any finished report of the company (e.g. the latest QRA / FERA report in the required client format) is used as the
+**company template**: its look (cover, header / footer, logos, styles, numbering, table formatting) and its
+structure. Its study content is never kept as is: identity texts are replaced, results tables refilled, study
+figures replaced or left as placeholders, and anything still belonging to the old study is highlighted.
+
+* tables are filled **by reading their column headers** (e.g. `Indoor LSIR`, `IRPA OUTDOOR`, `Medium Leak`,
+  `Pressure (barg)`, `Jet Fire`), so any column order works; columns the tool has no data for are reported
+* captions above or below figures / tables are detected per document; headings may be numbered (`A.`, `II.`, `3.2`)
+* appendices without their own template get the company look too (an empty "shell" of the template: page setup,
+  header / footer and the template's table formatting)
+
 ### How the report is generated from a previous report
 
 | Element of the previous report | Handling |

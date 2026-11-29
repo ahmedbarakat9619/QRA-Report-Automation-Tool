@@ -18,6 +18,14 @@ def p_style(p_el):
     return s.get(qn('w:val')) if s is not None else ''
 
 
+_ENUM = re.compile(r'^\s*(?:(?:[IVXLC]+|[A-Z])[.)]\s*|\d+(?:\.\d+)*(?:[.)\-]\s*|\s+))')
+
+
+def clean_heading(text):
+    """'A.Objectives' / 'II. METHODOLOGY' / '3.2 Results' -> heading text without its numbering."""
+    return _ENUM.sub('', text or '', count=1).strip()
+
+
 def heading_level(p_el):
     m = re.match(r'heading\s*(\d)', p_style(p_el), re.I)
     return int(m.group(1)) if m else None
@@ -94,12 +102,23 @@ def replace_everywhere(doc, mapping):
     """mapping: list of (old, new). Returns {old: count}."""
     counts = {o: 0 for o, _ in mapping}
     pairs = [(o, n) for o, n in mapping if o and o != n]
-    for p in all_paragraph_parts(doc):
+    squeeze = lambda t: re.sub(r'\s+', '', t)
+    paras = list(all_paragraph_parts(doc))
+    for p in paras:
         txt = p_text(p)
         for o, n in pairs:
             if o in txt:
                 counts[o] += replace_in_paragraph(p, o, n)
                 txt = p_text(p)
+    # fallback: same text but different spacing / line breaks -> whole paragraph replaced
+    for o, n in pairs:
+        if counts[o]:
+            continue
+        so = squeeze(o)
+        for p in paras:
+            if so and squeeze(p_text(p)) == so:
+                set_paragraph_text(p, n)
+                counts[o] += 1
     return counts
 
 
@@ -221,12 +240,19 @@ def captions(doc):
 
 
 def table_after(caption_el, max_gap=2):
-    el, gap = caption_el.getnext(), 0
-    while el is not None and gap <= max_gap:
+    """Table under a caption; one short sub-title line between caption and table is allowed."""
+    el, gap, texts = caption_el.getnext(), 0, 0
+    while el is not None and gap <= max_gap + 1:
         if el.tag == W_TBL:
             return el
-        if el.tag == W_P and p_text(el).strip():
-            return None
+        if el.tag == W_P:
+            t = p_text(el).strip()
+            if heading_level(el) or CAPTION_RE.match(t) or has_drawing(el):
+                return None
+            if t:
+                texts += 1
+                if texts > 1 or len(t) > 90:
+                    return None
         el, gap = el.getnext(), gap + 1
     return None
 
@@ -287,3 +313,67 @@ def set_update_fields_on_open(doc):
 
 def clone(el):
     return copy.deepcopy(el)
+
+
+def table_convention(doc):
+    """'above' if table captions are placed above their tables (usual), 'below' otherwise."""
+    above = below = 0
+    for c in captions(doc):
+        if c['kind'] != 'Table':
+            continue
+        above += table_after(c['element'], 2) is not None
+        el = c['element'].getprevious()
+        while el is not None and el.tag == W_P and not p_text(el).strip():
+            el = el.getprevious()
+        below += el is not None and el.tag == W_TBL
+    return 'below' if below > above else 'above'
+
+
+def table_near(caption_el, max_gap=3, convention='above'):
+    """Table belonging to a caption, following the document convention (caption above or below the table)."""
+    if convention == 'above':
+        return table_after(caption_el, max_gap)
+    el, gap = caption_el.getprevious(), 0
+    while el is not None and gap <= max_gap:
+        if el.tag == W_TBL:
+            return el
+        if el.tag == W_P and (p_text(el).strip() or heading_level(el)):
+            return None
+        el, gap = el.getprevious(), gap + 1
+    return None
+
+
+def figure_paragraphs_after(caption_el, max_ahead=4):
+    """Picture paragraphs directly below a caption (caption-above-figure convention)."""
+    out, el, n = [], caption_el.getnext(), 0
+    while el is not None and n < max_ahead:
+        if el.tag != W_P or heading_level(el) or CAPTION_RE.match(p_text(el).strip()):
+            break
+        if has_drawing(el):
+            out.append(el)
+        elif p_text(el).strip() and out:
+            break
+        el, n = el.getnext(), n + 1
+    return out
+
+
+def caption_convention(doc):
+    """'below' if figure captions are under their pictures (most documents), 'above' otherwise."""
+    above = below = 0
+    for c in captions(doc):
+        if c['kind'] != 'Figure':
+            continue
+        prev, nxt = c['element'].getprevious(), c['element'].getnext()
+        while prev is not None and prev.tag == W_P and not p_text(prev).strip() and not has_drawing(prev):
+            prev = prev.getprevious()
+        while nxt is not None and nxt.tag == W_P and not p_text(nxt).strip() and not has_drawing(nxt):
+            nxt = nxt.getnext()
+        below += prev is not None and prev.tag == W_P and has_drawing(prev)
+        above += nxt is not None and nxt.tag == W_P and has_drawing(nxt)
+    return 'above' if above > below else 'below'
+
+
+def figure_paragraphs(caption_el, convention='below'):
+    if convention == 'above':
+        return figure_paragraphs_after(caption_el) or figure_paragraphs_before(caption_el)
+    return figure_paragraphs_before(caption_el) or figure_paragraphs_after(caption_el)

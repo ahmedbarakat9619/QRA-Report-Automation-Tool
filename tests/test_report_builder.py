@@ -106,3 +106,46 @@ def test_appendices_a_to_d_built_in(tmp_path):
     assert '1.49E-05' in d                      # 36" x 0.93 km gas pipeline (IOGP 434-04)
     mode, todo = AD.appendix_a(None, p, str(tmp_path / 'a.docx'))
     assert mode == 'built-in' and any('Manning' in t for t in todo)
+
+
+def test_header_driven_tables_and_caption_above(tmp_path):
+    """Company template with other column orders and captions above pictures (e.g. a different company format)."""
+    d = Document()
+    d.add_heading('I.INTRODUCTION', 1)
+    d.add_heading('A.Objectives', 2)
+    d.add_paragraph('The objective of the old study is ...')
+    d.add_heading('B.Scope of work', 2)
+    d.add_paragraph('The scope of the old study:')
+    d.add_paragraph('• Old item 1')
+    d.add_paragraph('• Old item 2')
+    d.add_paragraph('Table 1 LSIR VALUES FOR EACH LOCATION')
+    t = d.add_table(rows=2, cols=5)
+    for c, v in zip(t.rows[0].cells, ['No.', 'WORKER GROUP', 'Indoor LSIR', 'Outdoor LSIR', 'Total LSIR']):
+        c.text = v
+    for c, v in zip(t.rows[1].cells, ['1', 'Old group', '1E-3', '2E-3', '3E-3']):
+        c.text = v
+    d.add_paragraph('Table 2 PLL for each worker group')
+    d.add_paragraph('PLL CALCULATIONS for the site')
+    t2 = d.add_table(rows=2, cols=4)
+    for c, v in zip(t2.rows[0].cells, ['WORKER GROUP', 'PLL OUTDOOR', 'MANNING', 'PLL (Occupational Hazards)']):
+        c.text = v
+    d.add_paragraph('Figure 1 Day Outdoor LSIR Contours.')
+    d.add_paragraph().add_run().add_picture(_png(str(tmp_path / 'old.png')), width=Cm(4))
+    prev = str(tmp_path / 'company.docx')
+    d.save(prev)
+    info = inspect_report(prev)
+    assert info['caption_convention'] == 'above' and info['figures'][0]['kind'] == 'study'
+    out = str(tmp_path / 'new.docx')
+    people = [{'name': 'Operators', 'lsir_in': 1e-6, 'lsir_out': 2e-5, 'lsir_total': 2.1e-5, 'pll_out': 3e-7, 'manning': 4}]
+    todo = build_report(BuildInput(base_report=prev, out_path=out, scope_items=['New A', 'New B'],
+                                   objectives=['Objective 1', 'Objective 2'], records={'people': people},
+                                   figures={'Figure 1 Day Outdoor LSIR Contours.': _png(str(tmp_path / 'n.png'))}),
+                        log=lambda m: None)
+    nd = Document(out)
+    text = [p.text for p in nd.paragraphs]
+    assert '• New A' in text and '• Old item 1' not in text
+    assert '• Objective 1' in text and not any('objective of the old study' in x for x in text)
+    assert [c.text for c in nd.tables[0].rows[1].cells] == ['1', 'Operators', '1.00E-06', '2.00E-05', '2.10E-05']
+    assert [c.text for c in nd.tables[1].rows[1].cells] == ['Operators', '3.00E-07', '4', '']
+    assert any('Occupational' in t for t in todo)            # unmapped column reported
+    assert len(nd.inline_shapes) == 1 and not any('INSERT FIGURE' in x for x in text)

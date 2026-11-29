@@ -172,6 +172,12 @@ def _sheet(wb, name, rows, columns=None):
     return ws
 
 
+def company_template(project):
+    """The company Word template (look of report and appendices): the previous report, if given."""
+    p = project.paths.get('company_template') or project.paths.get('base_report')
+    return p if p and os.path.exists(p) else None
+
+
 def find_template(templates_dir, letter):
     if not templates_dir:
         return None
@@ -223,10 +229,13 @@ def generate(project: Project, log=print, R=None, outputs=('appendices', 'tables
         inp = project.inputs()
         period = project.settings.get('iogp_period', '2006-2015')
         old = project.report.get('old_terms', [])
-        jobs = [('A', 'Assumption Register', lambda o, t: AD.appendix_a(R.P, project, o, t, prof, rmap, old, log)),
-                ('B', 'Isolatable Sections', lambda o, t: AD.appendix_b(inp['sections'], o, t, prof, rmap)),
-                ('C', 'Parts Count', lambda o, t: AD.appendix_c(inp['sections'], inp['parts'], o, t, prof, rmap)),
-                ('D', 'Release Frequency', lambda o, t: AD.appendix_d(inp['sections'], inp['parts'], o, period, t, prof, rmap))]
+        comp = company_template(project)
+        jobs = [('A', 'Assumption Register', lambda o, t: AD.appendix_a(R.P, project, o, t, prof, rmap, old, log, comp)),
+                ('B', 'Isolatable Sections', lambda o, t: AD.appendix_b(inp['sections'], o, t, prof, rmap, comp)),
+                ('C', 'Parts Count', lambda o, t: AD.appendix_c(inp['sections'], inp['parts'], o, t, prof, rmap,
+                                                                company=comp)),
+                ('D', 'Release Frequency', lambda o, t: AD.appendix_d(inp['sections'], inp['parts'], o, period, t, prof,
+                                                                      rmap, comp))]
         for letter, name, fn in jobs:
             tpl = find_template(tdir, letter)
             out = os.path.join(out_dir, f'APPENDIX {letter} - {name}.docx')
@@ -240,7 +249,8 @@ def generate(project: Project, log=print, R=None, outputs=('appendices', 'tables
         for letter, spec in R.specs.items():
             tpl = find_template(project.paths.get('appendix_templates'), letter)
             out = os.path.join(out_dir, f'APPENDIX {letter} - {spec[0].split(": ", 1)[1].title()}.docx')
-            mode = write_appendix(spec, out, tpl, log=log, profile=prof, replace_map=rmap)
+            mode = write_appendix(spec, out, tpl, log=log, profile=prof, replace_map=rmap,
+                                  company_template=company_template(project))
             log(f'Appendix {letter}: {sum(len(t[3]) for t in spec[1])} rows ({mode} format)')
             files[f'Appendix {letter}'] = out
             if tpl:
@@ -288,6 +298,58 @@ def report_table_rows(R):
     }
 
 
+EVENT_TYPES = [('ev_jet', r'jet'), ('ev_pool', r'pool'), ('ev_flash', r'flash'), ('ev_fireball', r'fireball|bleve'),
+               ('ev_explosion', r'explos|vce|overpressure'), ('ev_toxic', r'toxic')]
+
+
+def report_records(R, project):
+    """Records for header-driven filling of any company template table."""
+    from .knowledge.engine import nominal_size
+    recs = {}
+    good = [r for r in R.people if 'error' not in r]
+    recs['people'] = [{'name': r['Work group'], 'rrp': r['RRP'], 'lsir_out': r['LSIR outdoor'], 'lsir_in': r['LSIR indoor'],
+                       'lsir_total': r['LSIR total'], 'irpa_out': r['IRPA outdoor'], 'irpa_in': r['IRPA indoor'],
+                       'irpa_total': r['IRPA total'], 'pll_out': r['PLL outdoor'], 'pll_in': r['PLL indoor'],
+                       'pll_total': r['PLL total'], 'manning': r['Manning'], 'hours': r['Hours/day'], 'days': r['Days/year'],
+                       'exposure': r['Exposure'], 'criteria': r['Criteria']} for r in good]
+    sid = lambda n: (re.match(r'\S+', n or '') or [''])[0] if n else ''
+    recs['leak'] = [{'name': sid(r['Section']), 'description': r['Description'], 'small': r['Small'], 'medium': r['Medium'],
+                     'large': r['Large'], 'rupture': r['Rupture'], 'total': r['Total']} for r in R.leak]
+    model = {s['name']: s for s in (R.P.sections() if R.P else [])}
+    secs = []
+    for s in project.inputs()['sections']:
+        if s.get('basis') == 'none':
+            continue
+        m = model.get(s['psux_name'], {})
+        secs.append({'name': sid(s['report_name']), 'description': s.get('description') or s['report_name'],
+                     'pressure': m.get('pressure_barg'), 'temperature': m.get('temperature_C'),
+                     'fluid': 'Natural Gas' if (s.get('fluid') or 'gas') == 'gas' else 'Crude oil',
+                     'diameter': f'{nominal_size(m["diameter_inch"]):g}"' if m.get('diameter_inch') else
+                     (f'{s["diameter_inch"]:g}"' if s.get('diameter_inch') else None),
+                     'length': s.get('length_km')})
+    recs['sections'] = secs
+    for side, key in (('outdoor', 'contrib_out'), ('indoor', 'contrib_in')):
+        rows = []
+        for name, r in (R.rrp or {}).items():
+            vul = next((v for v in r['risk'] if side in v.lower() and 'vulnerab' in v.lower()), None)
+            if not vul or not r['risk'][vul]:
+                continue
+            tot = sum(r['by_outcome'][vul].values()) or r['risk'][vul]
+            row = {'name': name}
+            for f, rx in EVENT_TYPES:
+                row[f] = 100 * sum(x for o, x in r['by_outcome'][vul].items() if re.search(rx, o, re.I)) / tot
+            rows.append(row)
+        recs[key] = rows
+    levels = {}
+    names = list(R.rrp) if R.rrp else []
+    for lv in dict.fromkeys(r['Effect level'] for r in R.exceed):
+        vals = {r['RRP']: r['Exceedance frequency [/yr]'] for r in R.exceed if r['Effect level'] == lv}
+        levels[lv] = [{'name': n, 'frequency': vals.get(n) if vals.get(n) else 'Not exceeded'} for n in names]
+    recs['exceedance_by_level'] = levels
+    recs['ignition'] = [{'name': n} for n in (R.P.ignition_sources() if R.P else [])]
+    return recs
+
+
 def build_full_report(project, R, out_dir, log=print):
     from .report.builder import BuildInput, build_report, inspect_report
     from .scope import scope_items_from_sections, understand_project
@@ -313,7 +375,7 @@ def build_full_report(project, R, out_dir, log=print):
                     objectives=([o for o in project.scope.get('objectives', []) if o.strip()] or
                                 gen_objectives(R.understanding or understand_project(project, R.P)))
                     if project.scope.get('rewrite_objectives', True) else [],
-                    tables=report_table_rows(R), figures=figs, figure_keep=project.report.get('figure_keep', []))
+                    tables=report_table_rows(R), records=report_records(R, project), figures=figs, figure_keep=project.report.get('figure_keep', []))
     log('Building report from ' + os.path.basename(base))
     todo = build_report(bi, log=log)
     for t in todo:

@@ -25,6 +25,7 @@ from .word import fill_template_table
 
 # caption keywords -> table key filled by the builder
 TABLE_RULES = [
+    (r'contribution by event|event.?wise|risk contribution', 'contrib'),
     (r'leak frequenc|release frequenc', 'leak'),
     (r'worst.?case', 'worst'),
     (r'lsir values|location specific', 'lsir'),
@@ -35,7 +36,9 @@ TABLE_RULES = [
     (r'isolat\w* section', 'sections'),
 ]
 # tables that are study specific but not computed -> highlighted for review
-TABLE_REVIEW = r'manning|information need|ignition probabilit|valve room|recommendation|parts count|stream|inventor'
+TABLE_REVIEW = (r'manning|information need|ignition probabilit|valve room|recommendation|parts count|stream|inventor|'
+                r'\bfar\b|fatal accident|multiplication factor|worker|population|building|safety.?critical|'
+                r'equipment|exceed|result')
 # figure captions that are study specific (results / layouts) -> replaced or placeholder
 FIGURE_STUDY = (r'contour|footprint|side view|lsir|f-?n curve|exceedance|dispersion|cloud|layout|plot plan|location|'
                 r'map|risk ranking|obstruct|ignition source|population')
@@ -67,6 +70,7 @@ class BuildInput:
     scope_items: list = field(default_factory=list)          # new scope-of-work list
     objectives: list = field(default_factory=list)           # new objectives list (empty = keep)
     tables: dict = field(default_factory=dict)               # key -> {'rows': [...]} or for worst: {'dispersion':row,...}
+    records: dict = field(default_factory=dict)              # table kind -> list of dicts (header-driven filling)
     figures: dict = field(default_factory=dict)              # 'Figure N' or caption text -> image path
     figure_keep: list = field(default_factory=list)          # study figures to keep as they are (caption text)
 
@@ -75,16 +79,18 @@ def inspect_report(path):
     """Describe a previous report: outline, captions, tables/figures classification, identity suggestions."""
     d = Document(path)
     caps = X.captions(d)
+    conv = X.caption_convention(d)
     tables, figures = [], []
     for c in caps:
         if c['kind'] == 'Table':
             tables.append({'number': c['number'], 'title': c['title'], 'key': table_key(c['title'])})
         else:
-            if X.figure_paragraphs_before(c['element']):
+            if X.figure_paragraphs(c['element'], conv):
                 figures.append({'number': c['number'], 'title': c['title'], 'text': c['text'],
                                 'kind': figure_kind(c['title'])})
     outline = [{'level': h['level'], 'text': h['text']} for h in X.outline(d) if h['text']]
-    return {'outline': outline, 'tables': tables, 'figures': figures, 'identity': suggest_identity(d)}
+    return {'outline': outline, 'tables': tables, 'figures': figures, 'identity': suggest_identity(d),
+            'caption_convention': conv}
 
 
 def suggest_identity(doc):
@@ -119,6 +125,34 @@ def suggest_identity(doc):
     return found
 
 
+def _records_for(key, title, records):
+    t = title.lower()
+    if key in ('lsir', 'irpa', 'pll'):
+        return records.get('people')
+    if key == 'contrib':
+        return records.get('contrib_in' if 'indoor' in t else 'contrib_out')
+    if key == 'exceedance':
+        m = re.search(r'(\d+(?:\.\d+)?)\s*kw', t)
+        levels = records.get('exceedance_by_level', {})
+        lv = next((k for k in levels if m and re.search(r'(?<![\d.])' + re.escape(m.group(1)) + r'\s*kw', k, re.I)), None)
+        return levels.get(lv) if lv else None
+    return records.get({'leak': 'leak', 'sections': 'sections', 'ignition_sources': 'ignition'}.get(key, key))
+
+
+def _fmt_field(field, v):
+    if isinstance(v, str):
+        return v
+    if field.startswith('ev_'):
+        return f'{v:.1f}%'
+    if field in ('pressure', 'temperature', 'length', 'diameter'):
+        return f'{v:.4g}'
+    if field in ('manning', 'hours', 'days'):
+        return f'{v:g}'
+    if field == 'exposure':
+        return f'{v:.3f}'
+    return f'{v:.2E}' if v else '0'
+
+
 def _fill_rows(tbl_el, rows):
     from docx.table import Table
     t = Table(tbl_el, None)
@@ -145,31 +179,45 @@ def _fill_worst(caption_el, data, log):
     return done
 
 
-def _rewrite_list(doc, heading_rx, new_items, label, log):
-    """Replace the bulleted / numbered list under the first heading matching heading_rx (format kept)."""
+BULLET = re.compile(r'^\s*([•▪◦●■\-–o])\s*')
+
+
+def _rewrite_list(doc, heading_rx, new_items, label, log, replace_prose=False):
+    """Replace the list under the first heading matching heading_rx, keeping its format.
+    Works with Word lists, typed bullets ('•') and - with replace_prose - plain paragraphs."""
     for h in X.outline(doc):
-        if not re.search(heading_rx, h['text'].strip(), re.I):
+        if not re.search(heading_rx, X.clean_heading(h['text']), re.I):
             continue
-        items, el = [], h['element'].getnext()
+        listed, bullets, prose = [], [], []
+        el = h['element'].getnext()
         while el is not None and not (el.tag == X.W_P and X.heading_level(el)):
-            is_list = el.tag == X.W_P and (el.find('.//' + qn('w:numPr')) is not None or
-                                           'list' in X.p_style(el).lower())
-            if is_list and X.p_text(el).strip():
-                items.append(el)
-            elif items and el.tag == X.W_P and X.p_text(el).strip():
+            if el.tag == X.W_P and X.p_text(el).strip() and not X.has_drawing(el):
+                t = X.p_text(el)
+                if el.find('.//' + qn('w:numPr')) is not None or 'list' in X.p_style(el).lower():
+                    listed.append(el)
+                elif BULLET.match(t) and len(t) > 3:
+                    bullets.append(el)
+                elif not X.CAPTION_RE.match(t.strip()):
+                    prose.append(el)
+            elif el.tag == X.W_TBL and (listed or bullets):
                 break
             el = el.getnext()
+        items, prefix = (listed, '') if listed else (bullets, None) if bullets else (prose, '• ') if replace_prose \
+            else ([], '')
         if not items:
             log(f'  ! no list found under the "{h["text"]}" heading - {label} not rewritten')
             return False
         proto = items[0]
+        if prefix is None:
+            m = BULLET.match(X.p_text(proto))
+            prefix = (m.group(1) + ' ') if m else '• '
         for text in new_items:
             new = X.clone(proto)
-            X.set_paragraph_text(new, text)
+            X.set_paragraph_text(new, prefix + text)
             proto.addprevious(new)
         for it in items:
             it.getparent().remove(it)
-        log(f'  {label} list rewritten ({len(new_items)} items)')
+        log(f'  {label} rewritten ({len(new_items)} items)')
         return True
     log(f'  ! no "{label}" heading found')
     return False
@@ -198,9 +246,9 @@ def build_report(bi: BuildInput, log=print):
 
     # 2. scope: remove sections -----------------------------------------------------------------------------
     norm = lambda s: re.sub(r'\s+', ' ', s).strip().lower()
-    remove = {norm(h) for h in bi.remove_headings}
+    remove = {norm(X.clean_heading(h)) for h in bi.remove_headings} | {norm(h) for h in bi.remove_headings}
     for h in X.outline(doc):
-        if norm(h['text']) in remove and h['element'].getparent() is not None:
+        if (norm(h['text']) in remove or norm(X.clean_heading(h['text'])) in remove) and h['element'].getparent() is not None:
             n = X.remove_section(doc, h['element'])
             log(f'  removed section "{h["text"]}" ({n} blocks) - not in scope')
 
@@ -208,35 +256,48 @@ def build_report(bi: BuildInput, log=print):
     if bi.scope_items:
         _rewrite_list(doc, r'scope of (the )?work|^scope$', bi.scope_items, 'scope of work', log)
     if bi.objectives:
-        _rewrite_list(doc, r'^objectives?$|objectives of the study|study objectives', bi.objectives, 'objectives', log)
+        _rewrite_list(doc, r'^objectives?$|objectives of the study|study objectives', bi.objectives, 'objectives', log,
+                      replace_prose=True)
 
     # 4. tables ----------------------------------------------------------------------------------------------
+    from .smart_tables import fill_by_headers
+    tconv = X.table_convention(doc)
     for c in X.captions(doc):
         if c['kind'] != 'Table':
             continue
         key = table_key(c['title'])
+        if key == 'standard':
+            continue
         if key == 'worst':
             n = _fill_worst(c['element'], bi.tables.get('worst', {}), log)
             log(f'  Table {c["number"]} {c["title"][:40]}: {n} worst-case table(s) filled')
             if not n:
                 todo.append(f'Table {c["number"]} {c["title"]}')
             continue
-        tbl = X.table_after(c['element'])
+        tbl = X.table_near(c['element'], convention=tconv)
         if tbl is None:
+            if key != 'standard':
+                c['element'].addnext(X.make_placeholder(f'[REVIEW: "{c["title"]}" is not a Word table (picture?) - '
+                                                        'update it from the new results]', bold=False))
+                todo.append(f'Table {c["number"]} {c["title"]}')
             continue
-        if key == 'exceedance' and bi.tables.get('exceedance_by_level'):
-            m = re.search(r'(\d+(?:\.\d+)?)\s*kw', c['title'], re.I)
-            lv = next((k for k in bi.tables['exceedance_by_level'] if m and re.search(
-                r'(?<![\d.])' + re.escape(m.group(1)) + r'\s*kw', k, re.I)), None)
-            if lv:
-                bi.tables['exceedance'] = bi.tables['exceedance_by_level'][lv]
-        if key in bi.tables and bi.tables[key]:
+        recs = _records_for(key, c['title'], bi.records)
+        done = False
+        if recs:
+            done, unmapped = fill_by_headers(tbl, c['title'], recs, _fmt_field, log)
+            if done:
+                log(f'  Table {c["number"]} {c["title"][:50]}: filled with {len(recs)} rows (columns by header)')
+                if unmapped:
+                    tbl.addnext(X.make_placeholder('[COMPLETE: columns without data in the tool - '
+                                                   + ', '.join(unmapped) + ']', bold=False))
+                    todo.append(f'Table {c["number"]}: complete columns {", ".join(unmapped)}')
+        if not done and key in bi.tables and bi.tables[key]:
             _fill_rows(tbl, bi.tables[key])
+            done = True
             log(f'  Table {c["number"]} {c["title"][:50]}: filled with {len(bi.tables[key])} rows')
-        elif key != 'standard':
-            note = X.make_placeholder(f'[REVIEW: table carried over from the previous study - update "{c["title"]}"]',
-                                      bold=False)
-            tbl.addnext(note)
+        if not done:
+            tbl.addnext(X.make_placeholder(f'[REVIEW: table carried over from the previous study - update "{c["title"]}"]',
+                                           bold=False))
             X.highlight_paragraph(c['element'])
             todo.append(f'Table {c["number"]} {c["title"]}')
 
@@ -244,10 +305,11 @@ def build_report(bi: BuildInput, log=print):
     sec = doc.sections[0]
     max_w = int(sec.page_width - sec.left_margin - sec.right_margin)
     keep = {norm(k) for k in bi.figure_keep}
+    conv = X.caption_convention(doc)
     for c in X.captions(doc):
         if c['kind'] != 'Figure':
             continue
-        pics = X.figure_paragraphs_before(c['element'])
+        pics = X.figure_paragraphs(c['element'], conv)
         if not pics or figure_kind(c['title']) != 'study' or norm(c['text']) in keep:
             continue
         img = bi.figures.get(c['text']) or bi.figures.get(f'Figure {c["number"]}') or bi.figures.get(c['title'])
@@ -266,7 +328,7 @@ def build_report(bi: BuildInput, log=print):
     handled = set()
     for c in X.captions(doc):
         if c['kind'] == 'Figure':
-            for p in X.figure_paragraphs_before(c['element']):
+            for p in X.figure_paragraphs(c['element'], conv):
                 handled.add(p)
     started, last_heading = False, ''
     for el in list(doc.element.body.iterchildren()):

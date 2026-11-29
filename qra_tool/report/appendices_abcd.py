@@ -52,6 +52,13 @@ def _tables_or_none(template, n):
     return d if len(d.tables) >= n else None
 
 
+def _shell(company, landscape, rmap, title):
+    from . import shell as SH
+    doc = SH.shell(company, landscape=landscape, replace_map=rmap)
+    SH.add_title(doc, title, 1)
+    return doc, SH
+
+
 def _save(doc, out, replace_map):
     if replace_map:
         X.replace_everywhere(doc, replace_map)
@@ -60,7 +67,7 @@ def _save(doc, out, replace_map):
 
 
 # ------------------------------------------------------------------------------------------------ B
-def appendix_b(sections, out, template=None, profile=None, replace_map=None):
+def appendix_b(sections, out, template=None, profile=None, replace_map=None, company=None):
     secs = [s for s in sections if s.get('basis') != 'none' or s.get('include', True)]
     rows = [[s.get('report_name') or s.get('psux_name'), s.get('description') or ''] for s in secs]
     doc = _tables_or_none(template, 1)
@@ -68,6 +75,11 @@ def appendix_b(sections, out, template=None, profile=None, replace_map=None):
         rebuild_table(doc.tables[0], [['Isolatable Section Name', 'Description']], rows, first_col_weight=0.6, alternate=False)
         _save(doc, out, replace_map)
         return 'template'
+    if company:
+        doc, SH = _shell(company, False, replace_map, 'APPENDIX B: ISOLATABLE SECTIONS')
+        SH.add_table(doc, [['Isolatable Section Name', 'Description']], rows, alternate=False, weights=[1, 1.8])
+        _save(doc, out, None)
+        return 'company template'
     doc = new_document(landscape=False, title='APPENDIX B: ISOLATABLE SECTIONS', footer='APPENDIX B: ISOLATABLE SECTIONS',
                        profile=profile)
     add_table(doc, ['Isolatable Section Name', 'Description'], rows)
@@ -117,7 +129,7 @@ def _process_matrix(sections, parts):
     return head, body, procs
 
 
-def appendix_c(sections, parts, out, template=None, profile=None, replace_map=None, only_used=False):
+def appendix_c(sections, parts, out, template=None, profile=None, replace_map=None, only_used=False, company=None):
     head1, body1, pipes = _pipeline_matrix(sections)
     head2, body2, procs = _process_matrix(sections, parts)
     if only_used:
@@ -130,6 +142,16 @@ def appendix_c(sections, parts, out, template=None, profile=None, replace_map=No
             rebuild_table(doc.tables[1], head2, body2, first_col_weight=1.6, alternate=False)
         _save(doc, out, replace_map)
         return 'template'
+    if company:
+        doc, SH = _shell(company, True, replace_map, 'APPENDIX C: PARTS COUNT')
+        if pipes:
+            SH.add_title(doc, 'Pipelines (IOGP 434-04) - length per size category [km]', 2)
+            SH.add_table(doc, head1, body1, alternate=False)
+        if procs:
+            SH.add_title(doc, 'Process equipment (IOGP 434-01) - number of items', 2)
+            SH.add_table(doc, head2, body2, alternate=False)
+        _save(doc, out, None)
+        return 'company template'
     doc = new_document(title='APPENDIX C: PARTS COUNT', footer='APPENDIX C: PARTS COUNT', profile=profile)
     if pipes:
         add_heading(doc, 'Pipelines (IOGP 434-04)', 'Length per pipeline size category [km]')
@@ -151,7 +173,7 @@ def _freq_table(rows):
     return head, body
 
 
-def appendix_d(sections, parts, out, period='2006-2015', template=None, profile=None, replace_map=None):
+def appendix_d(sections, parts, out, period='2006-2015', template=None, profile=None, replace_map=None, company=None):
     leak, _ = leak_frequencies(sections, parts, period)
     by = {r['Section']: r for r in leak}
     pipe_rows = [by[s['report_name']] for s in sections if s.get('basis') in ('pipeline',) and s.get('report_name') in by]
@@ -166,6 +188,14 @@ def appendix_d(sections, parts, out, period='2006-2015', template=None, profile=
             t._tbl.getparent().remove(t._tbl)
         _save(doc, out, replace_map)
         return 'template'
+    if company:
+        doc, SH = _shell(company, True, replace_map, 'APPENDIX D: RELEASE FREQUENCY')
+        for title, rows in (('Pipelines (IOGP 434-04)', pipe_rows), (f'Process equipment (IOGP 434-01, {period})', proc_rows)):
+            if rows:
+                SH.add_title(doc, title + ' - release frequency per year', 2)
+                SH.add_table(doc, *_freq_table(rows), first_col_weight=1.4, alternate=False)
+        _save(doc, out, None)
+        return 'company template'
     doc = new_document(title='APPENDIX D: RELEASE FREQUENCY', footer='APPENDIX D: RELEASE FREQUENCY', profile=profile)
     for title, rows in (('Pipelines (IOGP 434-04)', pipe_rows), (f'Process equipment (IOGP 434-01, {period})', proc_rows)):
         if rows:
@@ -213,7 +243,7 @@ def model_facts(P, project, U=None):
     return facts
 
 
-def appendix_a(P, project, out, template=None, profile=None, replace_map=None, old_terms=(), log=print):
+def appendix_a(P, project, out, template=None, profile=None, replace_map=None, old_terms=(), log=print, company=None):
     facts = model_facts(P, project)
     todo = []
     if template:
@@ -244,9 +274,13 @@ def appendix_a(P, project, out, template=None, profile=None, replace_map=None, o
         X.set_update_fields_on_open(doc)
         doc.save(out)
         return 'template', todo
-    # built-in register
-    doc = new_document(landscape=False, title='APPENDIX A: QRA & FERA ASSUMPTION REGISTER',
-                       footer='APPENDIX A: ASSUMPTION REGISTER', profile=profile)
+    # built-in register (company look when a company template is given)
+    if company:
+        doc, SH = _shell(company, False, replace_map, 'APPENDIX A: QRA & FERA ASSUMPTION REGISTER')
+    else:
+        SH = None
+        doc = new_document(landscape=False, title='APPENDIX A: QRA & FERA ASSUMPTION REGISTER',
+                           footer='APPENDIX A: ASSUMPTION REGISTER', profile=profile)
     rows = [
         ['Failure cases', 'Hole sizes per EGPC-PSM-GL-008 8.3: small 1-10 mm, medium 10-50 mm, large 50-150 mm, '
                           'rupture > 150 mm (full bore).', 'EGPC-PSM-GL-008'],
@@ -268,7 +302,10 @@ def appendix_a(P, project, out, template=None, profile=None, replace_map=None, o
         ['Manning', '[TO BE COMPLETED: building list, shifts and manning]', 'Client data'],
         ['Software', ' '.join(facts.get('software', ['DNV SAFETI'])), '-'],
     ]
-    add_table(doc, ['Topic', 'Assumption', 'Reference'], rows)
+    if SH:
+        SH.add_table(doc, [['Topic', 'Assumption', 'Reference']], rows, alternate=False, weights=[1, 3.2, 1.2])
+    else:
+        add_table(doc, ['Topic', 'Assumption', 'Reference'], rows)
     todo += [f'Appendix A - {r[0]}' for r in rows if 'TO BE COMPLETED' in r[1]]
     doc.save(out)
-    return 'built-in', todo
+    return ('company template' if SH else 'built-in'), todo

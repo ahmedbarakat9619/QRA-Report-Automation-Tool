@@ -105,7 +105,7 @@ def appendix_specs(P, smap):
             'G': ('APPENDIX G: EXPLOSION RESULTS', G)}
 
 
-def write_appendix(spec, out_path, template=None, log=print, profile=None, replace_map=None):
+def write_appendix(spec, out_path, template=None, log=print, profile=None, replace_map=None, company_template=None):
     """spec = (title, [(table_title, notes, headers, rows), ...]). Returns 'template' or 'built-in'.
     replace_map: [(old, new)] study identity replacements applied to the template (header title, date...)."""
     from .docx_ops import replace_everywhere
@@ -123,6 +123,18 @@ def write_appendix(spec, out_path, template=None, log=print, profile=None, repla
             doc.save(out_path)
             return 'template'
         log(f'  ! template "{template}" does not match the table layout of {title}; using built-in format')
+    if company_template:
+        from . import shell as SH
+        doc = SH.shell(company_template, landscape=True, replace_map=replace_map)
+        SH.add_title(doc, title, 1)
+        for ttl, notes, headers, rows in tables:
+            SH.add_title(doc, ttl, 2)
+            for n in (notes if isinstance(notes, (list, tuple)) else [notes]):
+                if n:
+                    SH.add_note(doc, n)
+            SH.add_table(doc, [headers], suppress_repeats(rows))
+        doc.save(out_path)
+        return 'company template'
     doc = new_document(title=title, footer=title, profile=profile)
     for ttl, notes, headers, rows in tables:
         add_heading(doc, ttl, notes)
