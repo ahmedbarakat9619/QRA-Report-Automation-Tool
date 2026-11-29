@@ -1,61 +1,66 @@
 # QRA Report Automation Tool
 
-Automates the reporting part of QRA / FERA studies made with **DNV SAFETI 9** and the Egyptian
-**EGPC PSM guidelines** (GL-008 QRA, GL-009 FERA, GL-010 ALARP):
+Desktop application that turns a **DNV SAFETI 9** study into a complete **QRA / FERA report** in the company
+format, following the Egyptian **EGPC PSM guidelines** (GL-008 QRA, GL-009 FERA, GL-010 ALARP).
 
-* reads the SAFETI study file (`.psux`) directly - no manual export of consequence results
-* generates the consequence appendices (**E** dispersion, **F** thermal radiation, **G** explosion) in Word,
-  in the company format (a previous appendix is used as template) or in a built-in SAFETI-like format
-* computes the main-report tables: leak frequencies (IOGP 434-01 / 434-04), LSIR, IRPA, PLL, building
-  exceedance, major risk contributors, ALARP cost-benefit (ICAF)
-* runs **QA checks** on the model, the inputs and the Word report and lists every finding with its guideline reference
-* portable Windows EXE (no installation)
+* reads the SAFETI study file (`.psux`) directly and the SAFETI risk-ranking export
+* builds the **full report from a previous report** of the same company format: cover, logos,
+  header/footer, styles and standard text are kept; study identity, scope list, result tables and figures are
+  replaced; sections outside the scope are removed; everything still to complete is **highlighted in yellow**
+* **understands the scope**: scope-of-work text + hazards found in the model → which report sections stay
+* generates the consequence appendices **E / F / G** with the company header (previous appendices as templates)
+* computes leak frequencies (IOGP 434-01 / 434-04), LSIR, IRPA, PLL, building exceedance, major risk
+  contributors, ALARP CBA (ICAF) and charts
+* **QA checks** of model, inputs and report, each with its guideline reference
+* portable Windows EXE, works offline
 
-> **Confidentiality:** study files (`.psux`, reports, Excel sheets) are never stored in this repository.
+> **Confidentiality:** study files (`.psux`, reports, Excel sheets, logos) are never stored in this repository.
 > `.gitignore` excludes `*.psux`, `*.docx`, `*.xlsx`, `*.pdf`, `studies/` and `output/`.
 
-## Download the EXE
+## Download
 
-GitHub → **Actions** → *Build Windows EXE* → latest run → artifact **QRA-Report-Tool-windows**
-(or the *Releases* page for tagged versions). It contains:
+Releases page → latest release → `QRA-Report-Tool.exe` (desktop application) and `qra-cli.exe` (command line).
+To publish a new version: GitHub → *Releases* → *Draft a new release* → new tag (e.g. `v0.2.0`) → *Publish*;
+the build workflow attaches the EXE files to the release automatically. Every push also produces the EXEs as an
+artifact of the *Build Windows EXE* workflow run (Actions tab).
 
-* `QRA-Report-Tool.exe` - desktop window
-* `qra-cli.exe` - command line (for batch use)
+## The application
 
-## Workflow
+| Step | What you do |
+|---|---|
+| 1 Project | study identity (title, client, document no., revision, date, signatures), logos, and the files: SAFETI `.psux`, risk-ranking export, **previous report** (company template), previous appendices, figures folder, output folder |
+| 2 Scope | paste the scope of work → detected study types / hazards / facilities; tree of the report headings with include / exclude and the reason (editable) |
+| 3 SAFETI model | runs, sections, weathers, effect levels, scenario table with filter |
+| 4 Frequencies | sections (report name, description, basis, diameter, length) and parts count → live IOGP frequencies |
+| 5 People risk | worker groups ↔ RRPs, manning and exposure → LSIR / IRPA / PLL coloured by EGPC criteria, IRPA chart, building exceedance, ALARP measures and ICAF |
+| 6 Report content | identity texts of the previous report and their new values; figure slots (auto-matched from the figures folder or assigned one by one, with preview); how each table is handled |
+| 7 QA checks | findings with severity, item, message and guideline reference; check any existing report |
+| 8 Generate | full report, appendices, report tables + charts, study data workbook; log and produced files |
 
-1. **Select the SAFETI study** (`.psux`) and press **Create input workbook from model**.
-   The workbook is pre-filled with the sections, pressures, diameters, lengths and risk ranking points of the model.
-2. **Fill the input workbook** (`Study Input.xlsx`):
+The project is saved as one file (`*.qraproj`); `python -m qra_tool project Study.qraproj` regenerates everything
+without the window.
 
-   | Sheet | What to fill |
-   |---|---|
-   | Settings | project title, IOGP period (2006-2015 / 1992-2015), *forbidden words* (names of previous projects) |
-   | Sections | report name of each SAFETI section (e.g. `MLA-1` → `IS-1 (MLA-1)`), description, include in appendices, frequency basis (pipeline / process / both / none), nominal diameter and length |
-   | PartsCount | process equipment per section - IOGP 434-01 equipment type, size [mm], count (or length [m] for pipes) |
-   | Workers | work group, RRP name in SAFETI, manning, hours/day, days/year, worker/public |
-   | RRPs | building type of each RRP (onsite building / control building / accommodation / public residential) |
-   | RRM | risk reduction measures for the ALARP CBA: cost, lifetime, PLL before/after |
+### How the report is generated from a previous report
 
-3. Optional inputs:
-   * **Risk ranking export** - SAFETI *Reports → Risk ranking points* exported to Excel (LSIR per RRP, effect-level
-     exceedance, scenario contributions)
-   * **Templates folder** - appendices of a previous study/revision (`APPENDIX E ...docx`, `APPENDIX F ...`, `APPENDIX G ...`).
-     Their header, footer, logos and table style are kept; their values are used for the revision comparison.
-   * **Report to check** - the Word report (typos, values vs SAFETI results)
-4. Press **Generate**. The output folder contains:
+| Element of the previous report | Handling |
+|---|---|
+| header / footer / cover texts, dates, document number | replaced from the *Study identity* table |
+| headings outside the scope (e.g. BLEVE, vent dispersion) | section removed |
+| numbered list under *Scope of work* | rewritten from the sections table |
+| tables recognised by caption: leak frequency, worst case, LSIR, IRPA, PLL, exceedance (level read from the caption), ignition sources | refilled with the new results, same formatting |
+| study tables not computed (manning, information needs, valve rooms ...) | kept + yellow *REVIEW* note |
+| study figures (contours, footprints, LSIR maps, FN curve, exceedance curves ...) | new image, or yellow *INSERT FIGURE* placeholder |
+| pictures without caption | yellow *REVIEW* note |
+| paragraphs still containing words of the previous study | highlighted |
+| table of contents, lists of figures / tables, page numbers | refreshed when Word opens the file |
 
-   | File | Content |
-   |---|---|
-   | `APPENDIX E/F/G - ....docx` | consequence appendices |
-   | `Report Tables.docx` | worst case, leak frequency, LSIR, IRPA, PLL, exceedance, major contributors, ICAF |
-   | `Study Data.xlsx` | all extracted data + **QA findings** sheet |
-
-Command line equivalent:
+## Command line
 
 ```bash
-python -m qra_tool init  study.psux "Study Input.xlsx" --rrp IR_Ranking.xlsx
-python -m qra_tool run   study.psux "Study Input.xlsx" output --rrp IR_Ranking.xlsx --templates previous_appendices --report report.docx
+python -m qra_tool project Study.qraproj                                  # everything, from a saved project
+python -m qra_tool init study.psux "Study Input.xlsx" --rrp IR_Ranking.xlsx  # Excel input workbook
+python -m qra_tool run  study.psux "Study Input.xlsx" output --rrp IR_Ranking.xlsx --templates previous_appendices \
+       --base-report previous_report.docx --report report_to_check.docx
 ```
 
 ## What is read from the `.psux`

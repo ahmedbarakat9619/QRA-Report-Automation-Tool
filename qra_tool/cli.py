@@ -1,7 +1,9 @@
 """Command line interface.
 
   python -m qra_tool init  STUDY.psux  "Study Input.xlsx"  [--rrp IR_Ranking.xlsx]
-  python -m qra_tool run   STUDY.psux  "Study Input.xlsx"  OUTPUT_DIR [--rrp ...] [--templates DIR] [--report REPORT.docx]
+  python -m qra_tool run   STUDY.psux  "Study Input.xlsx"  OUTPUT_DIR [--rrp ...] [--templates DIR]
+                           [--base-report PREVIOUS_REPORT.docx] [--project STUDY.qraproj] [--report REPORT_TO_CHECK.docx]
+  python -m qra_tool project STUDY.qraproj        (generate everything from a project saved by the application)
   python -m qra_tool frequencies "Study Input.xlsx"      (leak frequencies only)
 """
 import argparse
@@ -26,6 +28,11 @@ def main(argv=None):
     b.add_argument('--rrp', help='SAFETI risk ranking point export (.xlsx)')
     b.add_argument('--templates', help='folder with previous appendices (APPENDIX E/F/G ... .docx) used as templates')
     b.add_argument('--report', help='Word report to check (typos, values vs SAFETI results)')
+    b.add_argument('--base-report', help='previous report in the company format, used to build the new report')
+    b.add_argument('--project', help='project file (.qraproj) with identity, figures and report settings')
+
+    d = sub.add_parser('project', help='generate all outputs from a .qraproj project file')
+    d.add_argument('project')
 
     c = sub.add_parser('frequencies', help='print leak frequencies per section from the input workbook')
     c.add_argument('input_xlsx')
@@ -42,8 +49,16 @@ def main(argv=None):
         print(f'Created {args.input_xlsx} - fill report names, frequencies basis, parts count and manning.')
     elif args.cmd == 'run':
         from .pipeline import run
-        res = run(args.psux, args.input_xlsx, args.out_dir, args.rrp, args.templates, args.report)
+        res = run(args.psux, args.input_xlsx, args.out_dir, args.rrp, args.templates, args.report,
+                  base_report=args.base_report, project_file=args.project)
         return 1 if any(f.severity == 'ERROR' for f in res['findings']) else 0
+    elif args.cmd == 'project':
+        from .pipeline import generate
+        from .project import Project
+        files, R = generate(Project.load(args.project))
+        for k, v in files.items():
+            print(f'{k}: {v}')
+        return 1 if any(f.severity == 'ERROR' for f in R.findings) else 0
     elif args.cmd == 'frequencies':
         from .inputs import read_input_workbook
         from .report.tables import leak_frequencies, HOLE_CATEGORIES

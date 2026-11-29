@@ -123,8 +123,10 @@ def check_identical_sections(P, tol=0.01):
                                            f'Identical sections but {label} exist for only one of them.', 'Model consistency'))
                         continue
                     if any(x is not None and y is not None and _rel(x, y) > tol for x, y in zip(va, vb)):
+                        f4 = lambda v: '[' + ', '.join('-' if x is None else f'{x:.4g}' for x in v) + ']'
                         out.append(Finding('WARNING', 'S02', f'{a} vs {b} / {k[0]} / {k[1]}',
-                                           f'Identical sections give different {label}: {va} vs {vb}.', 'Model consistency'))
+                                           f'Sections with identical inputs give different {label}: {f4(va)} m vs '
+                                           f'{f4(vb)} m - check the model (location, length, settings).', 'Model consistency'))
     return out
 
 

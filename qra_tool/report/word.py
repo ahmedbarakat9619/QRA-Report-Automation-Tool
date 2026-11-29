@@ -134,7 +134,52 @@ def _write(cell, value, bold=False, color=None, size=8):
             run.add_break()
 
 
-def new_document(landscape=True, title=None, footer=None):
+def _field(paragraph, instr):
+    fld = OxmlElement('w:fldSimple')
+    fld.set(qn('w:instr'), instr)
+    r = OxmlElement('w:r')
+    t = OxmlElement('w:t')
+    t.text = '1'
+    r.append(t)
+    fld.append(r)
+    paragraph._p.append(fld)
+
+
+def add_branded_header(section, profile):
+    """Company style header: logos, page x of y, date and the study title line."""
+    import os
+    hdr = section.header
+    hdr.is_linked_to_previous = False
+    width = section.page_width - section.left_margin - section.right_margin
+    t = hdr.add_table(rows=2, cols=3, width=width)
+    t.style = 'Table Grid'
+    logos = [profile.get('consultant_logo'), profile.get('client_logo')]
+    for i, logo in enumerate(logos):
+        cell = t.cell(0, i)
+        if logo and os.path.exists(logo):
+            cell.paragraphs[0].add_run().add_picture(logo, height=Cm(1.3))
+        else:
+            _write(cell, profile.get('consultant' if i == 0 else 'client') or '', bold=True, size=8)
+    c = t.cell(0, 2)
+    c.text = ''
+    p = c.paragraphs[0]
+    r = p.add_run('Page: ')
+    r.font.size = Pt(8)
+    _field(p, 'PAGE')
+    p.add_run(' of ').font.size = Pt(8)
+    _field(p, 'NUMPAGES')
+    p2 = c.add_paragraph()
+    r2 = p2.add_run('Date: ' + (profile.get('date') or ''))
+    r2.font.size = Pt(8)
+    title = t.cell(1, 0).merge(t.cell(1, 2))
+    _write(title, profile.get('project_title') or '', bold=True, size=8)
+    for row in t.rows:
+        for cell in row.cells:
+            for par in cell.paragraphs:
+                par.paragraph_format.space_after = Pt(0)
+
+
+def new_document(landscape=True, title=None, footer=None, profile=None):
     doc = Document()
     sec = doc.sections[0]
     if landscape:
@@ -153,6 +198,8 @@ def new_document(landscape=True, title=None, footer=None):
         r.font.color.rgb = RGBColor.from_string(HEADER_FILL)
     if footer:
         sec.footer.paragraphs[0].text = footer
+    if profile:
+        add_branded_header(sec, profile)
     return doc
 
 
