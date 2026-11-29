@@ -43,6 +43,7 @@ class Results:
     contrib: list = field(default_factory=list)
     cba: list = field(default_factory=list)
     findings: list = field(default_factory=list)
+    understanding: object = None
 
 
 _CACHE = {}
@@ -110,6 +111,11 @@ def compute(project: Project, log=print):
         f += V.check_identical_sections(R.P) + V.check_calculation_warnings(R.P)
         f += V.check_mapping(R.P, inp['sections'], inp['workers'], R.rrp)
     f += V.check_people_risk(R.people) + V.check_exceedance(R.exceed)
+    from .scope import understand_project
+    from .knowledge.engine import check_against_model
+    R.understanding = understand_project(project, R.P)
+    f += check_against_model(R.understanding, R.P, inp['sections'], project.workers, inp['rrp_types'], inp['rrm'],
+                             Finding=V.Finding)
     for r in R.leak:
         if not r['Total']:
             f.append(V.Finding('WARNING', 'F01', r['Section'], 'Leak frequency is zero: no pipeline size/length or parts '
@@ -211,6 +217,25 @@ def generate(project: Project, log=print, R=None, outputs=('appendices', 'tables
     rmap = [tuple(x) for x in project.report.get('replace_map', []) if x and x[0]]
     files = {}
 
+    if 'appendices' in outputs:
+        from .report import appendices_abcd as AD
+        tdir = project.paths.get('appendix_templates')
+        inp = project.inputs()
+        period = project.settings.get('iogp_period', '2006-2015')
+        old = project.report.get('old_terms', [])
+        jobs = [('A', 'Assumption Register', lambda o, t: AD.appendix_a(R.P, project, o, t, prof, rmap, old, log)),
+                ('B', 'Isolatable Sections', lambda o, t: AD.appendix_b(inp['sections'], o, t, prof, rmap)),
+                ('C', 'Parts Count', lambda o, t: AD.appendix_c(inp['sections'], inp['parts'], o, t, prof, rmap)),
+                ('D', 'Release Frequency', lambda o, t: AD.appendix_d(inp['sections'], inp['parts'], o, period, t, prof, rmap))]
+        for letter, name, fn in jobs:
+            tpl = find_template(tdir, letter)
+            out = os.path.join(out_dir, f'APPENDIX {letter} - {name}.docx')
+            res = fn(out, tpl)
+            mode, todo = res if isinstance(res, tuple) else (res, [])
+            for t in todo:
+                R.findings.append(V.Finding('INFO', 'G02', t, 'To be completed in the generated appendix (highlighted).'))
+            files[f'Appendix {letter}'] = out
+            log(f'Appendix {letter}: {name} ({mode} format)')
     if 'appendices' in outputs and R.P:
         for letter, spec in R.specs.items():
             tpl = find_template(project.paths.get('appendix_templates'), letter)
@@ -265,19 +290,29 @@ def report_table_rows(R):
 
 def build_full_report(project, R, out_dir, log=print):
     from .report.builder import BuildInput, build_report, inspect_report
-    from .scope import scope_items_from_sections
+    from .scope import scope_items_from_sections, understand_project
+    from .knowledge.engine import objectives as gen_objectives
     base = project.paths['base_report']
     info = inspect_report(base)
     slots = [f for f in info['figures'] if f['kind'] == 'study']
     figs = auto_match_figures(slots, project.paths.get('figures_dir'))
     figs.update({k: v for k, v in project.report.get('figures', {}).items() if v})
-    remove = [h for h, inc in project.report.get('sections', {}).items() if inc is False]
+    sec = project.report.get('sections') or {}
+    if not sec:      # no decision taken in the application: use the scope engine recommendation
+        from .scope import recommend_sections
+        U = R.understanding or understand_project(project, R.P)
+        names = [s.get('psux_name', '') for s in project.sections] + [s.get('report_name', '') for s in project.sections]
+        sec = {r['text']: r['include'] for r in recommend_sections(info['outline'], U, names)}
+    remove = [h for h, inc in sec.items() if inc is False]
     name = re.sub(r'[\\/:*?"<>|]', '', project.profile.get('project_title') or 'Study')[:80].strip() or 'Study'
     out = os.path.join(out_dir, f'{name} - QRA FERA Report.docx')
     bi = BuildInput(base_report=base, out_path=out,
                     replace_map=[tuple(x) for x in project.report.get('replace_map', []) if x and x[0]],
                     old_terms=project.report.get('old_terms', []), remove_headings=remove,
                     scope_items=scope_items_from_sections(project.inputs()['sections']),
+                    objectives=([o for o in project.scope.get('objectives', []) if o.strip()] or
+                                gen_objectives(R.understanding or understand_project(project, R.P)))
+                    if project.scope.get('rewrite_objectives', True) else [],
                     tables=report_table_rows(R), figures=figs, figure_keep=project.report.get('figure_keep', []))
     log('Building report from ' + os.path.basename(base))
     todo = build_report(bi, log=log)

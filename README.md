@@ -7,8 +7,13 @@ format, following the Egyptian **EGPC PSM guidelines** (GL-008 QRA, GL-009 FERA,
 * builds the **full report from a previous report** of the same company format: cover, logos,
   header/footer, styles and standard text are kept; study identity, scope list, result tables and figures are
   replaced; sections outside the scope are removed; everything still to complete is **highlighted in yellow**
-* **understands the scope**: scope-of-work text + hazards found in the model → which report sections stay
-* generates the consequence appendices **E / F / G** with the company header (previous appendices as templates)
+* **scope engine** (offline knowledge base, English + Arabic): understands facilities, equipment, fluids, hazards,
+  receptors, quantities and standards in free scope text, infers what they imply (e.g. slug catcher → condensate →
+  pool fire; village → public → 1E-4/yr criterion and F-N curve), decides the report sections, writes the scope list
+  and objectives, and checks the scope against the SAFETI model and the inputs
+* generates **all appendices A - G** with the company header (previous appendices as templates): A assumption
+  register (model data added, study topics flagged), B isolatable sections, C parts count, D release frequency,
+  E dispersion, F thermal radiation, G explosion
 * computes leak frequencies (IOGP 434-01 / 434-04), LSIR, IRPA, PLL, building exceedance, major risk
   contributors, ALARP CBA (ICAF) and charts
 * **QA checks** of model, inputs and report, each with its guideline reference

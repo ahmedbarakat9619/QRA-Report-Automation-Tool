@@ -240,3 +240,117 @@ def add_table(doc, headers, rows, col_widths_cm=None, font_size=8):
                 c.width = Cm(w)
     doc.add_paragraph()
     return t
+
+
+# ----------------------------------------------------------------------------- rebuild with any grid
+def _cell_width(tc, w):
+    tcpr = tc.find(qn('w:tcPr'))
+    if tcpr is None:
+        tcpr = OxmlElement('w:tcPr')
+        tc.insert(0, tcpr)
+    for old in tcpr.findall(qn('w:tcW')) + tcpr.findall(qn('w:gridSpan')) + tcpr.findall(qn('w:vMerge')) + \
+            tcpr.findall(qn('w:hMerge')):
+        tcpr.remove(old)
+    tw = OxmlElement('w:tcW')
+    tw.set(qn('w:w'), str(int(w)))
+    tw.set(qn('w:type'), 'dxa')
+    tcpr.insert(0, tw)
+    return tcpr
+
+
+def rebuild_table(table, header_rows, body_rows, first_col_weight=2.0, alternate=True):
+    """Rebuild `table` with any number of columns, reusing its header / body cell formatting.
+
+    header_rows: list of rows (list of str); equal neighbours in a header row are merged horizontally and equal
+    cells in the same column of consecutive header rows vertically. body_rows: list of rows (str or list = lines).
+    """
+    tbl = table._tbl
+    trs = tbl.findall(qn('w:tr'))
+    n_head_old = 1
+    for i, tr in enumerate(trs):
+        trpr = tr.find(qn('w:trPr'))
+        if trpr is not None and trpr.find(qn('w:tblHeader')) is not None:
+            n_head_old = i + 1
+    head_tr = trs[0]
+    body_trs = trs[n_head_old:] or trs[-1:]
+    head_tc = copy.deepcopy(head_tr.findall(qn('w:tc'))[-1])
+    second = body_trs[1] if alternate and len(body_trs) > 1 else body_trs[0]
+    body_tcs = [copy.deepcopy(body_trs[0].findall(qn('w:tc'))[-1]), copy.deepcopy(second.findall(qn('w:tc'))[-1])]
+    first_tcs = [copy.deepcopy(body_trs[0].findall(qn('w:tc'))[0]), copy.deepcopy(second.findall(qn('w:tc'))[0])]
+    if not alternate:
+        body_trs = body_trs[:1]
+    rpr_head, rpr_body = _first_rpr([head_tr]), _first_rpr(body_trs)
+    grid = tbl.find(qn('w:tblGrid'))
+    total = sum(int(g.get(qn('w:w')) or 0) for g in grid.findall(qn('w:gridCol'))) or 9000
+    ncols = max(len(r) for r in header_rows + body_rows)
+    weights = [first_col_weight] + [1.0] * (ncols - 1)
+    widths = [total * w / sum(weights) for w in weights]
+    for g in grid.findall(qn('w:gridCol')):
+        grid.remove(g)
+    for w in widths:
+        gc = OxmlElement('w:gridCol')
+        gc.set(qn('w:w'), str(int(w)))
+        grid.append(gc)
+    for tr in trs:
+        tbl.remove(tr)
+
+    def make_row(proto_tr, cells, tc_protos, rpr, spans=None, vmerge=None):
+        tr = copy.deepcopy(proto_tr)
+        for tc in tr.findall(qn('w:tc')):
+            tr.remove(tc)
+        j = 0
+        while j < len(cells):
+            span = spans[j] if spans else 1
+            tc = copy.deepcopy(tc_protos[min(j, len(tc_protos) - 1)])
+            tcpr = _cell_width(tc, sum(widths[j:j + span]))
+            if span > 1:
+                gs = OxmlElement('w:gridSpan')
+                gs.set(qn('w:val'), str(span))
+                tcpr.append(gs)
+            if vmerge and vmerge[j]:
+                vm = OxmlElement('w:vMerge')
+                if vmerge[j] == 'restart':
+                    vm.set(qn('w:val'), 'restart')
+                tcpr.append(vm)
+            _set_cell_xml(tc, '' if vmerge and vmerge[j] == 'continue' else cells[j], rpr)
+            tr.append(tc)
+            j += span
+        return tr
+
+    nh = len(header_rows)
+    rows = [list(r) + [''] * (ncols - len(r)) for r in header_rows]
+    for i, r in enumerate(rows):
+        spans, j = [1] * ncols, 0
+        while j < ncols:
+            k = j
+            while k + 1 < ncols and r[k + 1] == r[j] and r[j]:
+                k += 1
+            spans[j] = k - j + 1
+            for m in range(j + 1, k + 1):
+                spans[m] = 0
+            j = k + 1
+        vmerge = [None] * ncols
+        for j in range(ncols):
+            above = i > 0 and rows[i - 1][j] == r[j] and r[j]
+            below = i + 1 < nh and rows[i + 1][j] == r[j] and r[j]
+            vmerge[j] = 'continue' if above else 'restart' if below else None
+        cells = [r[j] for j in range(ncols) if spans[j]]
+        sp = [spans[j] for j in range(ncols) if spans[j]]
+        vm = [vmerge[j] for j in range(ncols) if spans[j]]
+        tr = make_row(head_tr, cells, [head_tc], rpr_head, sp, vm)
+        trpr = tr.find(qn('w:trPr'))
+        if trpr is None:
+            trpr = OxmlElement('w:trPr')
+            tr.insert(0, trpr)
+        if trpr.find(qn('w:tblHeader')) is None:
+            trpr.append(OxmlElement('w:tblHeader'))
+        tbl.append(tr)
+    for i, r in enumerate(body_rows):
+        r = list(r) + [''] * (ncols - len(r))
+        tr = make_row(body_trs[i % len(body_trs)] if body_trs else head_tr, r,
+                      [first_tcs[i % 2]] + [body_tcs[i % 2]] * (ncols - 1), rpr_body)
+        trpr = tr.find(qn('w:trPr'))
+        if trpr is not None:
+            for th in trpr.findall(qn('w:tblHeader')):
+                trpr.remove(th)
+        tbl.append(tr)

@@ -21,7 +21,8 @@ class Project:
     profile: dict = field(default_factory=lambda: {k: '' for k, _ in PROFILE_FIELDS} | {'client_logo': '', 'consultant_logo': ''})
     paths: dict = field(default_factory=lambda: {'psux': '', 'rrp_export': '', 'base_report': '', 'appendix_templates': '',
                                                  'figures_dir': '', 'output_dir': ''})
-    scope: dict = field(default_factory=lambda: {'text': '', 'study_type': 'QRA + FERA'})
+    scope: dict = field(default_factory=lambda: {'text': '', 'study_type_override': '', 'objectives': [],
+                                                 'rewrite_objectives': True})
     sections: list = field(default_factory=list)       # {psux_name, report_name, description, include, basis, fluid, diameter_inch, length_km}
     parts: list = field(default_factory=list)          # {section, equipment, size_mm, count}
     workers: list = field(default_factory=list)        # {work_group, rrp, manning, hours_per_day, days_per_year, population}
@@ -57,12 +58,16 @@ class Project:
     # ------------------------------------------------------------------ filling from sources
     def init_from_model(self, P, rrp_names=None):
         """Pre-fill sections / workers from a SAFETI model (keeps what is already entered)."""
+        from .knowledge.engine import describe_tag, classify_rrp
         known = {s['psux_name'] for s in self.sections}
         for s in P.sections():
             if s['name'] in known:
                 continue
+            desc = describe_tag(s['name'])
+            if desc and s['diameter_inch']:
+                desc = f'{s["diameter_inch"]:.0f}” {desc}'
             self.sections.append({
-                'psux_name': s['name'], 'report_name': s['name'], 'description': '',
+                'psux_name': s['name'], 'report_name': s['name'], 'description': desc,
                 'include': 'vent' not in s['name'].lower(),
                 'basis': 'pipeline' if s['type'] == 'LongPipeline' else 'process', 'fluid': 'gas',
                 'diameter_inch': round(s['diameter_inch'], 2) if s['diameter_inch'] else None,
@@ -70,10 +75,11 @@ class Project:
         names = rrp_names or P.risk_ranking_points()
         have = {w['rrp'] for w in self.workers}
         for r in names:
+            btype, pop = classify_rrp(r)
             if r not in have:
                 self.workers.append({'work_group': r, 'rrp': r, 'manning': None, 'hours_per_day': None,
-                                     'days_per_year': None, 'population': 'worker'})
-            self.rrp_types.setdefault(r, 'onsite building')
+                                     'days_per_year': None, 'population': pop})
+            self.rrp_types.setdefault(r, btype)
         if not self.profile.get('project_title'):
             self.profile['project_title'] = P.title or ''
 

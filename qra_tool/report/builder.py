@@ -65,6 +65,7 @@ class BuildInput:
     old_terms: list = field(default_factory=list)            # words identifying the previous study
     remove_headings: list = field(default_factory=list)      # heading texts to remove (scope)
     scope_items: list = field(default_factory=list)          # new scope-of-work list
+    objectives: list = field(default_factory=list)           # new objectives list (empty = keep)
     tables: dict = field(default_factory=dict)               # key -> {'rows': [...]} or for worst: {'dispersion':row,...}
     figures: dict = field(default_factory=dict)              # 'Figure N' or caption text -> image path
     figure_keep: list = field(default_factory=list)          # study figures to keep as they are (caption text)
@@ -144,6 +145,36 @@ def _fill_worst(caption_el, data, log):
     return done
 
 
+def _rewrite_list(doc, heading_rx, new_items, label, log):
+    """Replace the bulleted / numbered list under the first heading matching heading_rx (format kept)."""
+    for h in X.outline(doc):
+        if not re.search(heading_rx, h['text'].strip(), re.I):
+            continue
+        items, el = [], h['element'].getnext()
+        while el is not None and not (el.tag == X.W_P and X.heading_level(el)):
+            is_list = el.tag == X.W_P and (el.find('.//' + qn('w:numPr')) is not None or
+                                           'list' in X.p_style(el).lower())
+            if is_list and X.p_text(el).strip():
+                items.append(el)
+            elif items and el.tag == X.W_P and X.p_text(el).strip():
+                break
+            el = el.getnext()
+        if not items:
+            log(f'  ! no list found under the "{h["text"]}" heading - {label} not rewritten')
+            return False
+        proto = items[0]
+        for text in new_items:
+            new = X.clone(proto)
+            X.set_paragraph_text(new, text)
+            proto.addprevious(new)
+        for it in items:
+            it.getparent().remove(it)
+        log(f'  {label} list rewritten ({len(new_items)} items)')
+        return True
+    log(f'  ! no "{label}" heading found')
+    return False
+
+
 def _put_picture(doc, p_el, image, width_emu):
     X.remove_drawings(p_el)
     para = Paragraph(p_el, doc._body)        # parent gives access to the document part (image storage)
@@ -173,31 +204,11 @@ def build_report(bi: BuildInput, log=print):
             n = X.remove_section(doc, h['element'])
             log(f'  removed section "{h["text"]}" ({n} blocks) - not in scope')
 
-    # 3. scope-of-work list ---------------------------------------------------------------------------------
+    # 3. scope-of-work and objectives lists --------------------------------------------------------------
     if bi.scope_items:
-        for h in X.outline(doc):
-            if re.search(r'scope of (the )?work|^scope$', h['text'], re.I):
-                items, el = [], h['element'].getnext()
-                while el is not None and not (el.tag == X.W_P and X.heading_level(el)):
-                    is_list = el.tag == X.W_P and (el.find('.//' + qn('w:numPr')) is not None or
-                                                   'list' in X.p_style(el).lower())
-                    if is_list and X.p_text(el).strip():
-                        items.append(el)
-                    elif items and el.tag == X.W_P and X.p_text(el).strip():
-                        break
-                    el = el.getnext()
-                if items:
-                    proto = items[0]
-                    for text in bi.scope_items:
-                        new = X.clone(proto)
-                        X.set_paragraph_text(new, text)
-                        proto.addprevious(new)
-                    for it in items:
-                        it.getparent().remove(it)
-                    log(f'  scope of work list rewritten ({len(bi.scope_items)} items)')
-                else:
-                    log('  ! no numbered list found under the scope-of-work heading')
-                break
+        _rewrite_list(doc, r'scope of (the )?work|^scope$', bi.scope_items, 'scope of work', log)
+    if bi.objectives:
+        _rewrite_list(doc, r'^objectives?$|objectives of the study|study objectives', bi.objectives, 'objectives', log)
 
     # 4. tables ----------------------------------------------------------------------------------------------
     for c in X.captions(doc):

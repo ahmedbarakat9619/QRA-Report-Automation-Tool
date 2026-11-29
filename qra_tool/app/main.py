@@ -199,56 +199,170 @@ class MainWindow(QMainWindow):
     def _page_scope(self):
         w, lay = self._page()
         row = QHBoxLayout()
-        c, cl = card('Scope of work', 'Paste the scope of work / RFQ text. The tool detects study types, hazards and '
-                                      'facilities and adjusts the report sections.')
+        c, cl = card('Scope of work', 'Write or paste the scope in your own words - English or Arabic (RFQ text, '
+                                      'kick-off notes, e-mail). The engine understands facilities, equipment, fluids, '
+                                      'hazards, receptors, quantities and standards and adjusts the report.')
         self.scope_text = QPlainTextEdit()
-        self.scope_text.setMinimumHeight(170)
+        self.scope_text.setMinimumHeight(200)
+        self.scope_text.setPlaceholderText('e.g. Risk studies for the new gas receiving facility: 24" export line, slug '
+                                           'catcher, metering skid and flare; impact on the control building and the '
+                                           'nearby village.  /  دراسة مخاطر لخط غاز 36 بوصة بطول 18 كم وثلاث غرف محابس')
         cl.addWidget(self.scope_text)
         hl = QHBoxLayout()
         hl.addWidget(QLabel('Study type'))
         self.study_type = QComboBox()
-        self.study_type.addItems(SC.STUDY_TYPES)
+        self.study_type.addItems(['Auto (from the scope)'] + SC.STUDY_TYPES)
         hl.addWidget(self.study_type)
         hl.addStretch()
-        hl.addWidget(button('Analyse scope', primary=True, slot=self.analyse_scope))
+        hl.addWidget(button('Understand scope', primary=True, slot=self.analyse_scope))
         cl.addLayout(hl)
-        row.addWidget(c, 3)
-        c2, cl2 = card('Detected')
-        self.scope_found = QLabel('—')
-        self.scope_found.setWordWrap(True)
-        self.scope_found.setTextFormat(Qt.RichText)
-        cl2.addWidget(self.scope_found)
-        cl2.addStretch()
-        row.addWidget(c2, 2)
+        row.addWidget(c, 1)
+        c2, cl2 = card('What the engine understood', 'Green = stated, blue = in the SAFETI model, purple = inferred '
+                                                     '(hover for the reasoning), grey = weak evidence.')
+        self.understood = QTreeWidget()
+        self.understood.setHeaderLabels(['Concept', 'Basis'])
+        self.understood.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.understood.setMinimumHeight(260)
+        cl2.addWidget(self.understood)
+        self.quant_label = QLabel('')
+        self.quant_label.setObjectName('hint')
+        self.quant_label.setWordWrap(True)
+        cl2.addWidget(self.quant_label)
+        row.addWidget(c2, 1)
         lay.addLayout(row)
-        c3, cl3 = card('Report sections', 'Headings of the previous report. Unticked sections are removed from the new '
-                                          'report. Recommendations come from the scope and the hazards in the model.')
+
+        c3, cl3 = card('Report sections', 'Headings of the previous report with the engine decision and its reason. '
+                                          'Untick / tick to override.')
         self.sections_tree = QTreeWidget()
         self.sections_tree.setHeaderLabels(['Heading', 'Reason'])
         self.sections_tree.setMinimumHeight(330)
         self.sections_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         cl3.addWidget(self.sections_tree)
         lay.addWidget(c3)
+
+        row2 = QHBoxLayout()
+        c4, cl4 = card('Generated text', 'Scope paragraph (preview) and the objectives written into the report - '
+                                         'edit freely, one objective per line.')
+        self.scope_preview = QLabel('—')
+        self.scope_preview.setWordWrap(True)
+        cl4.addWidget(self.scope_preview)
+        self.objectives_edit = QPlainTextEdit()
+        self.objectives_edit.setMinimumHeight(150)
+        cl4.addWidget(self.objectives_edit)
+        self.rewrite_obj = QCheckBox('Rewrite the Objectives list of the report with this text')
+        self.rewrite_obj.setChecked(True)
+        cl4.addWidget(self.rewrite_obj)
+        row2.addWidget(c4, 1)
+        c5, cl5 = card('Scope vs SAFETI model and inputs', 'Contradictions between what the scope says and what was '
+                                                           'modelled or entered.')
+        self.scope_checks = QListWidget()
+        self.scope_checks.setWordWrap(True)
+        self.scope_checks.setMinimumHeight(150)
+        cl5.addWidget(self.scope_checks)
+        cl5.addWidget(button('Apply suggestions (section descriptions, building types, public / worker)',
+                             slot=self.apply_scope_suggestions))
+        row2.addWidget(c5, 1)
+        lay.addLayout(row2)
         return scroll(w)
 
+    STATUS_COLORS = {'stated': '#2E7D32', 'model': '#1565C0', 'inferred': '#6A1B9A', 'possible': '#9AA7B4'}
+    STATUS_TEXT = {'stated': 'stated in the scope', 'model': 'found in the SAFETI model', 'inferred': 'inferred',
+                   'possible': 'weak evidence'}
+
     def analyse_scope(self):
+        from ..knowledge.engine import scope_text, objectives, check_against_model
+        from ..validation import Finding
         self.collect()
-        found, facts = SC.analyse_text(self.project.scope.get('text', ''))
-        hz = SC.model_hazards(self.R.P) if self.R and self.R.P else {}
-        chips = ' '.join(f'<span style="color:{"#2E7D32" if v else "#9AA7B4"}">{"✔" if v else "✕"} {k}</span>&nbsp;&nbsp;'
-                         for k, v in found.items())
-        model = ', '.join(k for k, v in hz.items() if v) or 'load the SAFETI study'
-        self.scope_found.setText(f'<b>Scope text</b><br>{chips}<br><br><b>Facts</b><br>{", ".join(facts) or "—"}'
-                                 f'<br><br><b>Hazards in the model</b><br>{model}')
+        P = self.R.P if self.R else None
+        U = SC.understand_project(self.project, P)
+        # understood concepts
+        self.understood.clear()
+        for cat, facts in U.by_category().items():
+            top = QTreeWidgetItem([cat, ''])
+            f0 = top.font(0)
+            f0.setBold(True)
+            top.setFont(0, f0)
+            self.understood.addTopLevelItem(top)
+            for f in facts:
+                basis = self.STATUS_TEXT[f.status] + (': "' + '", "'.join(dict.fromkeys(f.evidence[:3])) + '"'
+                                                      if f.evidence else '')
+                it = QTreeWidgetItem([f.label, basis])
+                it.setForeground(0, QColor(self.STATUS_COLORS[f.status]))
+                tip = '\n'.join(['Evidence: ' + ', '.join(dict.fromkeys(f.evidence))] if f.evidence else []) + \
+                    ('\n' if f.evidence and f.reasons else '') + '\n'.join('Because ' + r for r in f.reasons)
+                it.setToolTip(0, tip)
+                it.setToolTip(1, tip)
+                top.addChild(it)
+        self.understood.expandAll()
+        q = U.quantities
+        parts = [f'Study type: <b>{U.study_type}</b>']
+        if q['diameters_in']:
+            parts.append('diameters ' + ', '.join(f'{d:g}"' for d in q['diameters_in']))
+        if q['lengths_km']:
+            parts.append('lengths ' + ', '.join(f'{x:g} km' for x in q['lengths_km']))
+        if q['pressures_barg']:
+            parts.append('pressures ' + ', '.join(f'{x:g} barg' for x in q['pressures_barg']))
+        if q['counts']:
+            parts.append(', '.join(f'{n} × {k}' for k, n in q['counts'].items()))
+        if q['h2s']:
+            parts.append('H2S ' + ', '.join(q['h2s']))
+        if q['design_life_years']:
+            parts.append(f"design life {q['design_life_years']} years")
+        self.quant_label.setText(' · '.join(parts))
+        self.quant_label.setTextFormat(Qt.RichText)
+        # report sections
         if self.report_info:
-            cond = SC.conditions(self.project.scope.get('study_type'), found, hz)
             names = [s['psux_name'] for s in self.project.sections] + [s['report_name'] for s in self.project.sections]
-            rec = SC.recommend_sections(self.report_info['outline'], cond, names)
+            rec = SC.recommend_sections(self.report_info['outline'], U, names)
             self.project.report['sections'] = {r['text']: r['include'] for r in rec}
             self._fill_sections_tree(rec)
-            self.statusBar().showMessage(f"Scope analysed: {sum(not r['include'] for r in rec)} sections will be removed")
-        else:
-            self.statusBar().showMessage('Select the previous report on the Project page to get section recommendations')
+        # generated text
+        sc = scope_text(U, self.project.sections, self.project.profile.get('project_title', ''))
+        items = SC.scope_items_from_sections(self.project.sections)
+        self.scope_preview.setText('<b>Scope of work</b><br>' + ' '.join(sc) + '<ol>' + ''.join(f'<li>{i}</li>' for i in items)
+                                   + '</ol><b>Objectives</b>')
+        self.scope_preview.setTextFormat(Qt.RichText)
+        gen = '\n'.join(objectives(U))
+        cur = self.objectives_edit.toPlainText().strip()
+        if not cur or cur == getattr(self, '_generated_objectives', None):   # never overwrite the engineer's edits
+            self.objectives_edit.setPlainText(gen)
+        self._generated_objectives = gen
+        # cross checks
+        self.scope_checks.clear()
+        inp = self.project.inputs()
+        for f in check_against_model(U, P, inp['sections'], self.project.workers, inp['rrp_types'], inp['rrm'], Finding=Finding):
+            it = QListWidgetItem(f'{f.severity}  {f.item}: {f.message}')
+            it.setBackground(QColor(SEV_COLORS.get(f.severity, '#FFFFFF')))
+            self.scope_checks.addItem(it)
+        if not self.scope_checks.count():
+            self.scope_checks.addItem('No contradiction found.')
+        removed = sum(1 for v in self.project.report.get('sections', {}).values() if v is False)
+        self.statusBar().showMessage(f'Scope understood: {len(U.facts)} concepts, study type {U.study_type}, '
+                                     f'{removed} report sections removed')
+
+    def apply_scope_suggestions(self):
+        from ..knowledge.engine import describe_tag, classify_rrp
+        self.collect()
+        n = 0
+        for s in self.project.sections:
+            if not s.get('description'):
+                d = describe_tag(s.get('psux_name', ''))
+                if d:
+                    s['description'] = (f'{float(s["diameter_inch"]):.0f}” ' if s.get('diameter_inch') else '') + d
+                    n += 1
+        for w in self.project.workers:
+            btype, pop = classify_rrp(w.get('rrp') or w.get('work_group') or '')
+            if pop == 'public' and w.get('population') != 'public':
+                w['population'] = 'public'
+                n += 1
+        for r in list(self.project.rrp_types):
+            btype, _ = classify_rrp(r)
+            if btype != 'onsite building' and self.project.rrp_types[r] != btype:
+                self.project.rrp_types[r] = btype
+                n += 1
+        self.populate()
+        self.recompute()
+        self.statusBar().showMessage(f'{n} suggestions applied')
 
     def _fill_sections_tree(self, rec):
         self.sections_tree.clear()
@@ -561,7 +675,7 @@ class MainWindow(QMainWindow):
         self.out_checks = {}
         g = QGridLayout()
         for i, (k, label) in enumerate([('report', 'Full report (from the previous report)'),
-                                        ('appendices', 'Appendices E / F / G'),
+                                        ('appendices', 'Appendices A to G'),
                                         ('tables', 'Report tables + charts'), ('data', 'Study data workbook + QA')]):
             cb = QCheckBox(label)
             cb.setChecked(True)
@@ -613,7 +727,12 @@ class MainWindow(QMainWindow):
         for k, fp in self.path_pickers.items():
             P.paths[k] = fp.path()
         P.scope['text'] = self.scope_text.toPlainText()
-        P.scope['study_type'] = self.study_type.currentText()
+        st = self.study_type.currentText()
+        P.scope['study_type_override'] = st if st in SC.STUDY_TYPES else ''
+        objs = [o.strip() for o in self.objectives_edit.toPlainText().splitlines() if o.strip()]
+        if objs:
+            P.scope['objectives'] = objs
+        P.scope['rewrite_objectives'] = self.rewrite_obj.isChecked()
         P.sections = self.sec_table.rows() if self.sec_table.rowCount() else P.sections
         P.parts = self.parts_table.rows()
         P.settings['iogp_period'] = self.iogp_period.currentText()
@@ -646,7 +765,9 @@ class MainWindow(QMainWindow):
         for k, fp in self.path_pickers.items():
             fp.set_path(P.paths.get(k, ''))
         self.scope_text.setPlainText(P.scope.get('text', ''))
-        self.study_type.setCurrentText(P.scope.get('study_type', 'QRA + FERA'))
+        self.study_type.setCurrentText(P.scope.get('study_type_override') or 'Auto (from the scope)')
+        self.objectives_edit.setPlainText('\n'.join(P.scope.get('objectives', [])))
+        self.rewrite_obj.setChecked(P.scope.get('rewrite_objectives', True))
         self.sec_table.set_rows(P.sections)
         self.parts_table.set_rows(P.parts)
         self.iogp_period.setCurrentText(P.settings.get('iogp_period', '2006-2015'))

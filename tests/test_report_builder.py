@@ -84,3 +84,25 @@ def test_build_report(tmp_path):
     assert 'INSERT FIGURE: Figure 2 Smoothed FN Curve' in text
     assert any('Table 2 Manning Level' in t for t in todo) and any('Figure 2' in t for t in todo)
     assert len(d.inline_shapes) == 1          # figure 1 replaced, figure 2 -> placeholder
+
+
+def test_appendices_a_to_d_built_in(tmp_path):
+    from qra_tool.project import Project
+    from qra_tool.report import appendices_abcd as AD
+    p = Project()
+    p.sections = [{'psux_name': 'PL-1', 'report_name': 'IS-1', 'description': '36" pipeline', 'basis': 'pipeline',
+                   'fluid': 'gas', 'diameter_inch': 36, 'length_km': 0.93, 'include': True},
+                  {'psux_name': 'VR-1', 'report_name': 'IS-2', 'description': 'Valve room 1', 'basis': 'process',
+                   'include': True}]
+    p.parts = [{'section': 'VR-1', 'equipment': 'Flanged joints', 'size_mm': 914.4, 'count': 2}]
+    inp = p.inputs()
+    for fn, args in ((AD.appendix_b, (inp['sections'],)), (AD.appendix_c, (inp['sections'], inp['parts'])),
+                     (AD.appendix_d, (inp['sections'], inp['parts']))):
+        out = str(tmp_path / f'{fn.__name__}.docx')
+        assert fn(*args, out) == 'built-in'
+        text = ' '.join(c.text for t in Document(out).tables for r in t.rows for c in r.cells)
+        assert 'IS-1' in text or '36" pipeline' in text
+    d = ' '.join(c.text for t in Document(str(tmp_path / 'appendix_d.docx')).tables for r in t.rows for c in r.cells)
+    assert '1.49E-05' in d                      # 36" x 0.93 km gas pipeline (IOGP 434-04)
+    mode, todo = AD.appendix_a(None, p, str(tmp_path / 'a.docx'))
+    assert mode == 'built-in' and any('Manning' in t for t in todo)
