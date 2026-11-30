@@ -134,6 +134,8 @@ def _records_for(key, title, records):
     if key in ('lsir', 'irpa', 'pll'):
         return records.get('people')
     if key == 'contrib':
+        if 'overall' in t and records.get('contrib_overall'):
+            return records['contrib_overall']
         return records.get('contrib_in' if 'indoor' in t else 'contrib_out')
     if key == 'exceedance':
         m = re.search(r'(\d+(?:\.\d+)?)\s*kw', t)
@@ -155,6 +157,56 @@ def _fmt_field(field, v):
     if field == 'exposure':
         return f'{v:.3f}'
     return f'{v:.2E}' if v else '0'
+
+
+# tables generated when the template holds a picture (e.g. an Excel screenshot) instead of a Word table
+GENERATED_COLUMNS = {
+    'irpa': [('name', 'Worker group'), ('rrp', 'Location'), ('manning', 'Manning'), ('exposure', 'Exposure'),
+             ('irpa_out', 'IRPA outdoor [/yr]'), ('irpa_in', 'IRPA indoor [/yr]'), ('irpa_total', 'IRPA total [/yr]'),
+             ('criteria', 'Criteria')],
+    'pll': [('name', 'Worker group'), ('manning', 'Manning'), ('pll_out', 'PLL outdoor [/yr]'),
+            ('pll_in', 'PLL indoor [/yr]'), ('pll_total', 'PLL total [/yr]')],
+    'lsir': [('name', 'Worker group'), ('rrp', 'Location'), ('lsir_out', 'LSIR outdoor [/yr]'),
+             ('lsir_in', 'LSIR indoor [/yr]'), ('lsir_total', 'LSIR total [/yr]')],
+    'leak': [('name', 'Section'), ('description', 'Description'), ('small', 'Small'), ('medium', 'Medium'),
+             ('large', 'Large'), ('rupture', 'Rupture'), ('total', 'Total [/yr]')],
+    'sections': [('name', 'Section'), ('description', 'Description'), ('pressure', 'Pressure [barg]'),
+                 ('temperature', 'Temperature [°C]'), ('diameter', 'Diameter'), ('length', 'Length [km]')],
+    'exceedance': [('name', 'Location'), ('frequency', 'Exceedance frequency [/yr]')],
+    'contrib': [('name', 'Location'), ('ev_jet', 'Jet fire'), ('ev_flash', 'Flash fire'),
+                ('ev_explosion', 'Explosion'), ('ev_fireball', 'Fireball'), ('ev_pool', 'Pool fire')],
+}
+
+
+def _generate_table(doc, caption_el, key, recs, convention, proto, log):
+    """Replace the picture of a 'table' caption by a Word table in the template style. True when done."""
+    cols = GENERATED_COLUMNS.get(key)
+    if not cols or not recs or proto is None:
+        return False
+    cols = [(f, h) for f, h in cols if any(r.get(f) not in (None, '') for r in recs)]
+    pics = X.figure_paragraphs_after(caption_el, 4) if convention == 'above' else X.figure_paragraphs_before(caption_el)
+    anchor = pics[0] if pics else (caption_el.getnext() if convention == 'above' else caption_el)
+    if anchor is None:
+        return False
+    body = [[_fmt_field(f, r[f]) if r.get(f) not in (None, '') else '' for f, _ in cols] for r in recs]
+    from .shell import styled_table
+    wide = {'name': 1.7, 'rrp': 1.5, 'description': 2.6, 'criteria': 1.6, 'manning': 1.0, 'exposure': 1.0}
+    t = styled_table(doc, proto, [[h for _, h in cols]], body, anchor, alternate=False,
+                     weights=[wide.get(f, 1.15) for f, _ in cols])
+    for r in t._tbl.iter(X.W_R):                       # compact font: results tables carry many columns
+        rpr = r.find(qn('w:rPr'))
+        if rpr is None:
+            rpr = OxmlElement('w:rPr')
+            r.insert(0, rpr)
+        for tag in ('w:sz', 'w:szCs'):
+            for old in rpr.findall(qn(tag)):
+                rpr.remove(old)
+            el = OxmlElement(tag)
+            el.set(qn('w:val'), '18')
+            rpr.append(el)
+    for p in pics:
+        p.getparent().remove(p)
+    return True
 
 
 def _fill_rows(tbl_el, rows):
@@ -336,6 +388,7 @@ def build_report(bi: BuildInput, log=print):
     # 4. tables ----------------------------------------------------------------------------------------------
     from .smart_tables import fill_by_headers
     tconv = X.table_convention(doc)
+    proto = None
     for c in X.captions(doc):
         if c['kind'] != 'Table':
             continue
@@ -350,6 +403,13 @@ def build_report(bi: BuildInput, log=print):
             continue
         tbl = X.table_near(c['element'], convention=tconv)
         if tbl is None:
+            recs = _records_for(key, c['title'], bi.records)
+            if proto is None:
+                from .shell import _pick_table
+                proto = _pick_table(doc)
+            if _generate_table(doc, c['element'], key, recs, tconv, proto, log):
+                log(f'  Table {c["number"]} {c["title"][:50]}: picture replaced by a generated table ({len(recs)} rows)')
+                continue
             if key != 'standard':
                 c['element'].addnext(X.make_placeholder(f'[REVIEW: "{c["title"]}" is not a Word table (picture?) - '
                                                         'update it from the new results]', bold=False))

@@ -153,9 +153,6 @@ def check_mapping(P, sections, workers, rrp_data):
         out.append(Finding('INFO', 'N02', s, 'Section in the input workbook not found in the SAFETI model '
                            '(frequency-only section or typo).'))
     if rrp_data is not None:
-        for w in workers:
-            if w['rrp'] not in rrp_data:
-                out.append(Finding('ERROR', 'N03', w['work_group'], f"RRP '{w['rrp']}' not found in the SAFETI risk ranking export."))
         model_rrps = set(P.risk_ranking_points())
         for name in rrp_data:
             if model_rrps and name not in model_rrps:
@@ -164,10 +161,26 @@ def check_mapping(P, sections, workers, rrp_data):
     return out
 
 
+def check_manning(P, workers):
+    """Manning of the worker groups vs the persons of the SAFETI populations with the same name."""
+    from .project import match_population
+    pops = {p['name']: p['persons'] for p in P.populations() if p.get('persons')}
+    out = []
+    for w in workers:
+        m = match_population(w.get('work_group'), pops) or match_population(w.get('rrp'), pops)
+        if m and w.get('manning') is not None and abs(float(w['manning']) - pops[m]) > 0.01:
+            out.append(Finding('INFO', 'N05', w.get('work_group') or '', f"Manning {w['manning']:g} differs from the "
+                               f"SAFETI population '{m}' ({pops[m]:g} persons) - societal risk uses the SAFETI value.",
+                               'Model consistency'))
+    return out
+
+
 def check_people_risk(irpa_rows):
     out = []
     for r in irpa_rows:
         if 'error' in r:
+            out.append(Finding('ERROR', 'N03', r['Work group'], 'Worker group not calculated: ' + r['error'] + '.',
+                               'People risk page'))
             continue
         if r['Criteria'] == 'Intolerable':
             out.append(Finding('ERROR', 'R01', r['Work group'], f"IRPA {r['IRPA total']:.2E}/yr is intolerable.",

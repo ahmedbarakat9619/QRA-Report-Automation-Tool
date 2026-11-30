@@ -51,15 +51,41 @@ def leak_frequencies(sections, parts, period='2006-2015'):
     return rows, detail
 
 
+def _vul_key(keys, side):
+    """Risk column of the export for outdoor / indoor people (labels differ between SAFETI versions)."""
+    ks = [k for k in keys if side in k.lower()]
+    return next((k for k in ks if 'vulnerab' in k.lower()), ks[0] if ks else None)
+
+
 def lsir_from_rrp(rrp_data, outdoor_key='Outdoor vulnerability', indoor_key='Indoor vulnerability'):
     out = {}
-    for name, r in rrp_data.items():
-        out[name] = {'outdoor': r['risk'].get(outdoor_key), 'indoor': r['risk'].get(indoor_key)}
+    for name, r in (rrp_data or {}).items():
+        risk = r['risk']
+        ok = outdoor_key if outdoor_key in risk else _vul_key(risk, 'outdoor')
+        ik = indoor_key if indoor_key in risk else _vul_key(risk, 'indoor')
+        out[name] = {'outdoor': risk.get(ok) if ok else None, 'indoor': risk.get(ik) if ik else None,
+                     'source': 'risk export'}
     return out
 
 
-def people_risk(rrp_data, workers):
-    return irpa_table(workers, lsir_from_rrp(rrp_data))
+def lsir_table(rrp_data, manual=None):
+    """LSIR per location: risk export, completed / overridden by values typed by the engineer."""
+    out = lsir_from_rrp(rrp_data)
+    for name, v in (manual or {}).items():
+        o, i = v.get('outdoor'), v.get('indoor')
+        if o is None and i is None:
+            continue
+        cur = out.setdefault(name, {'outdoor': None, 'indoor': None})
+        if o is not None:
+            cur['outdoor'] = o
+        if i is not None:
+            cur['indoor'] = i
+        cur['source'] = 'entered' if cur.get('source') != 'risk export' else 'risk export + entered'
+    return out
+
+
+def people_risk(rrp_data, workers, manual=None):
+    return irpa_table(workers, lsir_table(rrp_data, manual))
 
 
 def exceedance_table(rrp_data, rrp_types=None, default_limit=1e-4):

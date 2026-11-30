@@ -3,31 +3,56 @@ import os
 import sys
 import tempfile
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer, QUrl
+from PySide6.QtCore import Qt, QSize, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
                                QProgressBar, QScrollArea, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget, QCheckBox, QSplitter, QTableWidget, QTableWidgetItem, QHeaderView,
-                               QAbstractItemView)
+                               QAbstractItemView, QFrame, QPushButton)
 
 from .. import __version__
 from ..data import iogp
 from ..project import Project, PROFILE_FIELDS
 from .. import scope as SC
 from .style import QSS, SEV_COLORS, CRITERIA_COLORS
-from .widgets import (card, button, stat, FilePicker, EditableTable, readonly_table, fill_readonly, ImagePreview, Worker)
+from .widgets import (card, button, stat, FilePicker, EditableTable, readonly_table, fill_readonly, ImagePreview, Worker,
+                      status_icon, LocationDialog, SPLIT)
 
+# (name, what the page is for, group, short guide: what to do here)
 PAGES = [
-    ('Project', 'Study identity, logos and the files of the study'),
-    ('Scope', 'Scope of work, hazards in the model and the sections the report must contain'),
-    ('SAFETI model', 'What was read from the .psux study file'),
-    ('Frequencies', 'Isolatable sections, parts count and IOGP release frequencies'),
-    ('People risk', 'Worker groups, LSIR / IRPA / PLL, building exceedance and ALARP'),
-    ('Report content', 'Identity replacements, figures and tables of the report'),
-    ('QA checks', 'Automatic checks against EGPC guidelines, model consistency and the report'),
-    ('Expert review', 'Guideline compliance review, draft conclusions / recommendations and the knowledge base'),
-    ('Generate', 'Produce the report, appendices, tables and the study data workbook'),
+    ('Project', 'Study identity and the files of the study', 'SET UP',
+     ['Fill the study identity (headers, cover, file names)',
+      'Select the SAFETI .psux - it is read automatically',
+      'Add the risk ranking export (LSIR) and the company template report']),
+    ('Scope', 'What the study covers - drives the report sections and text', 'SET UP',
+     ['Paste the scope of work (English or Arabic) and click Understand scope',
+      'Check what was understood',
+      'Untick report sections that are out of scope']),
+    ('SAFETI model', 'What was read from the .psux study file', 'STUDY DATA',
+     ['Nothing to enter: check runs, weathers and effect levels',
+      'Filter the scenario table to look at one section']),
+    ('Frequencies', 'Isolatable sections and IOGP release frequencies', 'STUDY DATA',
+     ['Check each section: report name, basis, diameter, length',
+      'Process sections: enter the parts count',
+      'Yellow rows have no frequency yet']),
+    ('People risk', 'Worker groups, LSIR / IRPA / PLL, building exceedance and ALARP', 'STUDY DATA',
+     ['Add each worker group and pick where it works (one or several locations)',
+      'Enter manning, hours / day and days / year',
+      'Every row must show OK in Status - results appear below']),
+    ('Report content', 'Texts and figures of the company template that change', 'REPORT',
+     ['Type the new value of each old text (title, document no., dates)',
+      'Assign a SAFETI image to each study figure, or Auto-match from the figures folder']),
+    ('QA checks', 'Automatic checks of model, inputs and report', 'REPORT',
+     ['Fix the errors first, then the warnings',
+      'Correct the input on its page, then Re-run checks']),
+    ('Expert review', 'Guideline compliance, draft conclusions / recommendations, knowledge base', 'REPORT',
+     ['Review the report: score and missing items',
+      'Edit the draft conclusions and recommendations',
+      'Search the guidelines and references']),
+    ('Generate', 'Produce the report, appendices, tables and the study data workbook', 'REPORT',
+     ['Choose the outputs and click Generate',
+      'Open the output folder: yellow / cyan highlights need your review']),
 ]
 SEC_COLS = [('psux_name', 'SAFETI name', 'ro', None), ('report_name', 'Report name', 'text', None),
             ('description', 'Description', 'text', None), ('include', 'In appendices', 'check', None),
@@ -74,14 +99,28 @@ class MainWindow(QMainWindow):
         sl.setContentsMargins(0, 0, 0, 12)
         b = QLabel('QRA Report Tool')
         b.setObjectName('brand')
-        s = QLabel('SAFETI → company report · EGPC PSM')
+        s = QLabel('SAFETI → company report')
         s.setObjectName('brandsub')
         sl.addWidget(b)
         sl.addWidget(s)
         self.nav = QListWidget()
         self.nav.setObjectName('nav')
-        for i, (name, _) in enumerate(PAGES, 1):
-            QListWidgetItem(f'{i}   {name}', self.nav)
+        self.nav.setIconSize(QSize(14, 14))
+        self.nav_items, group = [], None
+        for i, (name, _, grp, _) in enumerate(PAGES):
+            if grp != group:
+                group = grp
+                gh = QListWidgetItem(grp, self.nav)
+                gh.setFlags(Qt.NoItemFlags)
+                gh.setData(Qt.UserRole, -1)
+                gf = gh.font()
+                gf.setPointSizeF(7.5)
+                gf.setBold(True)
+                gh.setFont(gf)
+                gh.setForeground(QColor('#6F8AA6'))
+            it = QListWidgetItem(status_icon('todo'), f'{i + 1}  {name}', self.nav)
+            it.setData(Qt.UserRole, i)
+            self.nav_items.append(it)
         sl.addWidget(self.nav, 1)
         ver = QLabel(f'v{__version__}')
         ver.setObjectName('brandsub')
@@ -106,25 +145,85 @@ class MainWindow(QMainWindow):
         self.busy.setFixedWidth(120)
         self.busy.hide()
         top.addWidget(self.busy)
+        self.tips_btn = button('Hide tips', slot=self.toggle_tips)
+        self.tips_btn.setObjectName('flat')
+        top.addWidget(self.tips_btn)
         top.addWidget(button('Open project', slot=self.open_project))
         top.addWidget(button('Save project', primary=True, slot=self.save_project))
         cl.addLayout(top)
+        self.guide = QFrame()
+        self.guide.setObjectName('guide')
+        self.guide_lay = QHBoxLayout(self.guide)
+        self.guide_lay.setContentsMargins(14, 8, 14, 8)
+        self.guide_lay.setSpacing(18)
+        cl.addWidget(self.guide)
         self.stack = QStackedWidget()
         cl.addWidget(self.stack, 1)
+        foot = QHBoxLayout()
+        self.back_btn = button('←  Back', slot=lambda: self.goto_page(self.stack.currentIndex() - 1))
+        self.next_btn = button('Next', primary=True, slot=lambda: self.goto_page(self.stack.currentIndex() + 1))
+        self.step_info = QLabel()
+        self.step_info.setObjectName('hint')
+        foot.addWidget(self.back_btn)
+        foot.addStretch()
+        foot.addWidget(self.step_info)
+        foot.addStretch()
+        foot.addWidget(self.next_btn)
+        cl.addLayout(foot)
+        from PySide6.QtCore import QSettings
+        self.settings = QSettings('QRA Report Tool', 'app')
+        self._tips = self.settings.value('show_tips', True) not in (False, 'false')
+        self.tips_btn.setText('Hide tips' if self._tips else 'Show tips')
         h.addWidget(content, 1)
         self.setCentralWidget(root)
 
         for fn in (self._page_project, self._page_scope, self._page_model, self._page_freq, self._page_people,
                    self._page_report, self._page_qa, self._page_expert, self._page_generate):
             self.stack.addWidget(fn())
-        self.nav.currentRowChanged.connect(self._goto)
-        self.nav.setCurrentRow(0)
+        self.nav.currentRowChanged.connect(self._nav_changed)
+        self.goto_page(0)
+
+    def _nav_changed(self, row):
+        it = self.nav.item(row)
+        i = it.data(Qt.UserRole) if it else -1
+        if i is not None and i >= 0 and i != self.stack.currentIndex():
+            self._goto(i)
+        elif i is not None and i >= 0:
+            self._goto(i)
+
+    def goto_page(self, i):
+        i = max(0, min(len(PAGES) - 1, i))
+        self.nav.setCurrentItem(self.nav_items[i])
+        self._goto(i)
 
     def _goto(self, i):
         self.collect()
         self.stack.setCurrentIndex(i)
-        self.title.setText(PAGES[i][0])
-        self.subtitle.setText(PAGES[i][1])
+        name, sub, _, guide = PAGES[i]
+        self.title.setText(name)
+        self.subtitle.setText(sub)
+        while self.guide_lay.count():
+            w = self.guide_lay.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.setParent(None)
+        for k, step in enumerate(guide, 1):
+            lab = QLabel(f'<span style="color:#009FDA;font-weight:700">{k}</span>&nbsp;&nbsp;{step}')
+            lab.setWordWrap(True)
+            self.guide_lay.addWidget(lab, 1)
+        self.guide.setVisible(self._tips)
+        self.back_btn.setEnabled(i > 0)
+        last = i == len(PAGES) - 1
+        self.next_btn.setVisible(not last)
+        if not last:
+            self.next_btn.setText(f'Next: {PAGES[i + 1][0]}  →')
+        self.step_info.setText(f'Step {i + 1} of {len(PAGES)}')
+
+    def toggle_tips(self):
+        self._tips = not self._tips
+        self.settings.setValue('show_tips', self._tips)
+        self.guide.setVisible(self._tips)
+        self.tips_btn.setText('Hide tips' if self._tips else 'Show tips')
 
     def _page(self):
         w = QWidget()
@@ -136,6 +235,11 @@ class MainWindow(QMainWindow):
     # ================================================================ 1. project
     def _page_project(self):
         w, lay = self._page()
+        c0, cl0 = card('Study readiness', 'What is done and what is still needed. Click a line to go to its page.')
+        self.ready_box = QVBoxLayout()
+        self.ready_box.setSpacing(2)
+        cl0.addLayout(self.ready_box)
+        lay.addWidget(c0)
         row = QHBoxLayout()
         c, cl = card('Study identity', 'Used in the report and appendix headers, cover and file names.')
         form = QFormLayout()
@@ -184,6 +288,80 @@ class MainWindow(QMainWindow):
         lay.addWidget(c3)
         lay.addStretch()
         return scroll(w)
+
+    # ================================================================ workflow status
+    def _readiness(self):
+        P, R = self.project, self.R
+        out = []
+        if R and R.P:
+            out.append(('done', f'SAFETI study read: {len(R.P.runs())} consequence runs, {len(R.P.sections())} '
+                                'sections', 2))
+        elif P.paths.get('psux'):
+            out.append(('warn', 'SAFETI study selected - not read yet (check the file)', 0))
+        else:
+            out.append(('todo', 'Select the SAFETI study (.psux)', 0))
+        out.append(('done', 'Scope of work entered', 1) if (P.scope.get('text') or '').strip()
+                   else ('todo', 'Paste the scope of work (sets the report sections and objectives)', 1))
+        if R and R.leak:
+            zero = [r for r in R.leak if not r['Total']]
+            out.append(('warn', f'{len(zero)} section(s) without release frequency', 3) if zero
+                       else ('done', f'Release frequencies of {len(R.leak)} sections', 3))
+        if R and R.rrp:
+            out.append(('done', f'Risk ranking export: LSIR of {len(R.rrp)} locations', 4))
+        elif R and getattr(R, 'lsir', None):
+            out.append(('warn', f'No risk export - LSIR typed for {len(R.lsir)} location(s)', 4))
+        else:
+            out.append(('todo', 'Add the SAFETI risk ranking export (LSIR) - needed for IRPA / PLL', 0))
+        ppl = R.people if R else []
+        bad = [r for r in ppl if 'error' in r]
+        if not ppl:
+            out.append(('todo', 'Enter the worker groups (manning, hours, days, location)', 4))
+        elif bad:
+            out.append(('warn', f'{len(bad)} of {len(ppl)} worker groups incomplete', 4))
+        else:
+            out.append(('done', f'{len(ppl)} worker groups calculated (IRPA / PLL)', 4))
+        bp = P.paths.get('base_report')
+        out.append(('done', f'Company template report: {os.path.basename(bp)}', 5) if bp and os.path.exists(bp)
+                   else ('todo', 'Optional: company template report (needed for the full report)', 0))
+        if R:
+            e = sum(f.severity == 'ERROR' for f in R.findings)
+            out.append(('warn', f'{e} QA error(s) to check', 6) if e else ('done', 'No QA errors', 6))
+        out.append(('done', 'Outputs generated', 8) if getattr(self, '_generated', False)
+                   else ('todo', 'Generate the report and appendices', 8))
+        return out
+
+    def update_status(self):
+        if not hasattr(self, 'ready_box'):
+            return
+        items = self._readiness()
+        while self.ready_box.count():
+            w = self.ready_box.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.setParent(None)
+        for state, text, page in items:
+            b = QPushButton(status_icon(state, 16), '  ' + text)
+            b.setObjectName('checkrow')
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(f'Go to {PAGES[page][0]}')
+            b.clicked.connect(lambda _=False, p=page: self.goto_page(p))
+            self.ready_box.addWidget(b)
+        rank = {'error': 3, 'warn': 2, 'todo': 1, 'done': 0}
+        page_state = {}
+        for state, _, page in items:
+            if page_state.get(page) is None or rank[state] > rank[page_state[page]]:
+                page_state[page] = state
+        if self.R and self.R.P:
+            page_state.setdefault(2, 'done')
+        P = self.project
+        page_state[0] = ('done' if P.paths.get('psux') and P.profile.get('project_title') else
+                         'warn' if P.paths.get('psux') else 'todo')
+        if self.R and getattr(self.R, 'checklist', None):
+            page_state[7] = 'done'
+        for i, it in enumerate(self.nav_items):
+            st = page_state.get(i, 'todo')
+            it.setIcon(status_icon(st))
+            it.setToolTip({'done': 'Done', 'warn': 'Needs attention', 'todo': 'To do'}[st])
 
     def _path_changed(self, key, p):
         self.project.paths[key] = p
@@ -457,23 +635,39 @@ class MainWindow(QMainWindow):
     # ================================================================ 5. people
     def _page_people(self):
         w, lay = self._page()
-        c, cl = card('Worker groups', 'Each group is linked to a risk ranking point of the SAFETI risk export.')
+        self.people_banner = QLabel()
+        self.people_banner.setWordWrap(True)
+        self.people_banner.hide()
+        lay.addWidget(self.people_banner)
+        c, cl = card('Worker groups',
+                     'Who is exposed, where and for how long. A group can work at several locations: choose '
+                     '"Several locations…" in the Location list. Hover a column title for help.')
         hl = QHBoxLayout()
+        self.people_count = QLabel()
+        self.people_count.setObjectName('hint')
+        hl.addWidget(self.people_count)
         hl.addStretch()
-        hl.addWidget(button('Add group', slot=lambda: self.workers_table.add_row({'population': 'worker'})))
+        hl.addWidget(button('+ Add worker group', primary=True, slot=self.add_worker))
         hl.addWidget(button('Remove selected', slot=lambda: self.workers_table.remove_selected()))
         cl.addLayout(hl)
         self.workers_table = EditableTable([
-            ('work_group', 'Work group (report name)', 'text', None),
-            ('rrp', 'Risk ranking point', 'combo', lambda: list(self.R.rrp) if self.R and self.R.rrp else []),
-            ('manning', 'Manning', 'number', None), ('hours_per_day', 'Hours / day', 'number', None),
-            ('days_per_year', 'Days / year', 'number', None), ('population', 'Population', 'combo', POPULATION)])
-        self.workers_table.setMinimumHeight(220)
+            ('work_group', 'Worker group', 'text', None, 'Name used in the report tables (e.g. Operators - Field)'),
+            ('rrp', 'Location(s)', 'combo', self._location_options,
+             'Risk ranking point(s) where the group works. "Several locations…" splits the working time.'),
+            ('manning', 'Manning', 'number', None, 'Number of persons of the group present per shift'),
+            ('hours_per_day', 'Hours / day', 'number', None, 'Working hours per day on site (e.g. 12)'),
+            ('days_per_year', 'Days / year', 'number', None, 'Days per year on site (e.g. 182.5 for 2-on / 2-off)'),
+            ('population', 'Population', 'combo', POPULATION,
+             'worker: 1E-3 /yr intolerable limit; public: 1E-4 /yr (EGPC-PSM-GL-008 Annex E)'),
+            ('status', 'Status', 'ro', None, 'OK when the group is calculated; otherwise what is missing')])
+        self.workers_table.setMinimumHeight(240)
         self.workers_table.edited.connect(self.schedule_recompute)
+        self.workers_table.split_requested.connect(self.split_locations)
         cl.addWidget(self.workers_table)
         lay.addWidget(c)
         row = QHBoxLayout()
-        c2, cl2 = card('LSIR / IRPA / PLL', 'Colours: red intolerable, yellow ALARP, green broadly acceptable.')
+        c2, cl2 = card('Results: LSIR / IRPA / PLL', 'Red intolerable · yellow ALARP · green broadly acceptable · '
+                                                    'grey not calculated (see Status).')
         self.people_table = readonly_table([], [])
         self.people_table.setMinimumHeight(260)
         cl2.addWidget(self.people_table)
@@ -483,12 +677,24 @@ class MainWindow(QMainWindow):
         cl3.addWidget(self.irpa_img)
         row.addWidget(c3, 2)
         lay.addLayout(row)
-        c4, cl4 = card('Building exceedance (FERA)', 'Building type of each RRP sets the criterion (GL-009 8.8.2.3).')
-        self.rrp_types_table = EditableTable([('rrp', 'Risk ranking point', 'ro', None),
-                                              ('type', 'Building type', 'combo', BUILDING_TYPES)])
-        self.rrp_types_table.setMaximumHeight(200)
+        c4, cl4 = card('Locations: LSIR and building type',
+                       'LSIR comes from the SAFETI risk ranking export. Without an export, or for a location that is '
+                       'not in it, type its LSIR here. The building type sets the FERA exceedance criterion '
+                       '(EGPC-PSM-GL-009 8.8.2.3).')
+        hl4 = QHBoxLayout()
+        hl4.addStretch()
+        hl4.addWidget(button('+ Add location', slot=lambda: self.rrp_types_table.add_row({'source': 'entered'})))
+        cl4.addLayout(hl4)
+        self.rrp_types_table = EditableTable([
+            ('rrp', 'Location (risk ranking point)', 'text', None, 'Name as in SAFETI'),
+            ('source', 'LSIR source', 'ro', None, 'risk export / entered'),
+            ('outdoor', 'LSIR outdoor [/yr]', 'number', None, 'Type a value to complete or override the export'),
+            ('indoor', 'LSIR indoor [/yr]', 'number', None, 'Type a value to complete or override the export'),
+            ('type', 'Building type', 'combo', BUILDING_TYPES, 'Sets the exceedance criterion')])
+        self.rrp_types_table.setMinimumHeight(200)
         self.rrp_types_table.edited.connect(self.schedule_recompute)
         cl4.addWidget(self.rrp_types_table)
+        cl4.addWidget(QLabel('Frequency of exceeding the effect levels at each location'))
         self.exceed_table = readonly_table([], [])
         self.exceed_table.setMinimumHeight(220)
         cl4.addWidget(self.exceed_table)
@@ -511,6 +717,93 @@ class MainWindow(QMainWindow):
         cl5.addWidget(self.cba_table)
         lay.addWidget(c5)
         return scroll(w)
+
+    def _location_options(self):
+        names = list(self.R.lsir) if self.R and getattr(self.R, 'lsir', None) else []
+        if not names and self.R and self.R.P:
+            names = self.R.P.risk_ranking_points()
+        names += [k for k in self.project.manual_lsir if k not in names]
+        return names + [SPLIT]
+
+    def add_worker(self):
+        from ..risk.people import DEFAULT_HOURS, DEFAULT_DAYS
+        self.workers_table.add_row({'population': 'worker', 'hours_per_day': DEFAULT_HOURS,
+                                    'days_per_year': DEFAULT_DAYS})
+        r = self.workers_table.rowCount() - 1
+        self.workers_table.scrollToBottom()
+        self.workers_table.setCurrentCell(r, 0)
+        self.workers_table.editItem(self.workers_table.item(r, 0))
+
+    def split_locations(self, row, key):
+        from ..risk.people import parse_locations
+        locs = [n for n in self._location_options() if n != SPLIT]
+        if not locs:
+            QMessageBox.information(self, 'Locations', 'No locations yet: load the risk ranking export (Project page) '
+                                                       'or add locations in the "Locations" table below.')
+            self.workers_table.set_value(row, key, '')
+            return
+        cur = self.project.workers[row]['rrp'] if row < len(self.project.workers) else ''
+        dlg = LocationDialog(self, self.workers_table.value(row, 'work_group'), locs, parse_locations(cur))
+        if dlg.exec():
+            self.workers_table.set_value(row, key, dlg.spec())
+        else:
+            self.workers_table.set_value(row, key, cur)
+
+    def _fill_people(self, R):
+        rows = R.people or []
+        by_name = {}
+        for r in rows:
+            by_name.setdefault(r['Work group'], r)
+        st, col, tip = [], [], []
+        for w in self.workers_table.rows():
+            name = (w.get('work_group') or '').strip() or '(unnamed)'
+            r = by_name.get(name)
+            if not (w.get('work_group') or w.get('rrp')):
+                st.append(''), col.append(None), tip.append('')
+            elif r is None:
+                st.append('…'), col.append(None), tip.append('calculating')
+            elif 'error' in r:
+                st.append('⚠ ' + r['error']), col.append('#FDE7E7'), tip.append(r['error'])
+            else:
+                st.append(f"OK · IRPA {r['IRPA total']:.2E}"), col.append('#E2F0D9'), tip.append(r['Status'])
+        self.workers_table.set_column('status', st, col, tip)
+        good = [r for r in rows if 'error' not in r]
+        bad = [r for r in rows if 'error' in r]
+        self.people_count.setText(f'{len(good)} calculated · {len(bad)} incomplete' if rows else '')
+        hdr = ['Worker group', 'Location(s)', 'LSIR out', 'LSIR in', 'IRPA total', 'PLL total', 'Criteria']
+        data = [[r['Work group'], r['RRP'], r['LSIR outdoor'], r['LSIR indoor'], r['IRPA total'], r['PLL total'],
+                 r['Criteria']] for r in good]
+        data += [[r['Work group'], r['RRP'], None, None, None, None, 'Not calculated'] for r in bad]
+        fill_readonly(self.people_table, hdr, data, [CRITERIA_COLORS.get(r['Criteria']) for r in good] +
+                      ['#EDEDED'] * len(bad))
+        if not R.lsir:
+            self.people_banner.setObjectName('banner')
+            self.people_banner.setText('No LSIR available yet. Select the SAFETI risk ranking export on the Project '
+                                       'page, or type the LSIR of each location in the "Locations" table below.')
+            self.people_banner.show()
+        elif bad:
+            self.people_banner.setObjectName('banner')
+            self.people_banner.setText(f'{len(bad)} worker group(s) are not calculated - the Status column says what '
+                                       'is missing.')
+            self.people_banner.show()
+        else:
+            self.people_banner.hide()
+        self.people_banner.style().unpolish(self.people_banner)              # re-apply the objectName style
+        self.people_banner.style().polish(self.people_banner)
+
+    def _fill_locations(self, R):
+        cur = {r['rrp']: r for r in self.rrp_types_table.rows() if r.get('rrp')}
+        rows = []
+        for name, v in (R.lsir or {}).items():
+            m = self.project.manual_lsir.get(name, {})
+            rows.append({'rrp': name, 'source': v.get('source', ''),
+                         'outdoor': m.get('outdoor') if m.get('outdoor') is not None else v.get('outdoor'),
+                         'indoor': m.get('indoor') if m.get('indoor') is not None else v.get('indoor'),
+                         'type': self.project.rrp_types.get(name) or cur.get(name, {}).get('type') or 'onsite building'})
+        for name, r in cur.items():                  # rows typed but without values yet
+            if name not in (R.lsir or {}):
+                rows.append({**r, 'source': 'entered'})
+        self.rrp_types_table.set_rows(rows)
 
     # ================================================================ 6. report content
     def _page_report(self):
@@ -641,6 +934,8 @@ class MainWindow(QMainWindow):
         cl.addLayout(hl)
         self.qa_table = readonly_table(['Severity', 'Check', 'Item', 'Message', 'Reference'], [])
         self.qa_table.setMinimumHeight(480)
+        self.qa_table.setToolTip('Double-click a finding to open the page where it is corrected')
+        self.qa_table.cellDoubleClicked.connect(self._qa_goto)
         self.qa_table.setWordWrap(True)
         cl.addWidget(self.qa_table)
         lay.addWidget(c)
@@ -658,6 +953,18 @@ class MainWindow(QMainWindow):
         self.qa_table.resizeRowsToContents()
         for k, s in self.qa_stats.items():
             s.num.setText(str(sum(x.severity == k for x in f)))
+
+    QA_PAGE = {'W': 2, 'L': 2, 'H': 2, 'S': 2, 'M': 2, 'N0': 4, 'N': 3, 'F': 3, 'R': 4, 'K': 1, 'G': 5, 'V': 8,
+               'X': 7, 'D': 6}
+
+    def _qa_goto(self, row, _col):
+        it = self.qa_table.item(row, 1)
+        code = it.text() if it else ''
+        if code in ('N01', 'N02'):
+            return self.goto_page(3)
+        page = next((p for k, p in self.QA_PAGE.items() if code.startswith(k)), None)
+        if page is not None:
+            self.goto_page(page)
 
     def check_report(self):
         p = self.check_doc.path()
@@ -840,9 +1147,16 @@ class MainWindow(QMainWindow):
         self.gen_btn = button('Generate', primary=True, slot=self.generate)
         self.gen_btn.setMinimumHeight(40)
         hl.addWidget(self.gen_btn)
+        self.open_report_btn = button('Open report', slot=self.open_report)
+        self.open_report_btn.setEnabled(False)
+        hl.addWidget(self.open_report_btn)
         hl.addWidget(button('Open output folder', slot=self.open_output))
         hl.addStretch()
         cl.addLayout(hl)
+        self.gen_summary = QLabel()
+        self.gen_summary.setWordWrap(True)
+        self.gen_summary.hide()
+        cl.addWidget(self.gen_summary)
         lay.addWidget(c)
         row = QHBoxLayout()
         c2, cl2 = card('Log')
@@ -862,6 +1176,11 @@ class MainWindow(QMainWindow):
         row.addWidget(c3, 2)
         lay.addLayout(row)
         return scroll(w)
+
+    def open_report(self):
+        p = getattr(self, '_report_path', None)
+        if p and os.path.exists(p):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(p))
 
     def open_output(self):
         p = self.project.paths.get('output_dir')
@@ -891,7 +1210,19 @@ class MainWindow(QMainWindow):
         P.parts = self.parts_table.rows()
         P.settings['iogp_period'] = self.iogp_period.currentText()
         P.workers = self.workers_table.rows()
-        P.rrp_types = {r['rrp']: r['type'] for r in self.rrp_types_table.rows()} or P.rrp_types
+        loc_rows = [r for r in self.rrp_types_table.rows() if r.get('rrp')]
+        P.rrp_types = {r['rrp']: r['type'] for r in loc_rows} or P.rrp_types
+        if loc_rows:
+            from ..report.tables import lsir_from_rrp
+            exp = lsir_from_rrp(self.R.rrp) if self.R and self.R.rrp else {}
+            manual = {}
+            for r in loc_rows:            # keep only values typed by the engineer (different from the export)
+                e = exp.get(r['rrp'], {})
+                m = {k: r.get(k) for k in ('outdoor', 'indoor')
+                     if r.get(k) is not None and (e.get(k) is None or abs(r[k] - e[k]) > 1e-3 * abs(e[k]))}
+                if m:
+                    manual[r['rrp']] = m
+            P.manual_lsir = manual
         P.rrm = [r for r in self.rrm_table.rows() if all(r.get(k) is not None for k in
                                                           ('cost_usd', 'lifetime_years', 'pll_before', 'pll_after'))]
         P.report['replace_map'] = [[r['old'], r['new']] for r in self.replace_table.rows() if r['old'] and r['new']]
@@ -934,12 +1265,17 @@ class MainWindow(QMainWindow):
         self.parts_table.set_rows(P.parts)
         self.iogp_period.setCurrentText(P.settings.get('iogp_period', '2006-2015'))
         self.workers_table.set_rows(P.workers)
-        self.rrp_types_table.set_rows([{'rrp': k, 'type': v} for k, v in P.rrp_types.items()])
+        locs = dict.fromkeys(list(P.rrp_types) + list(P.manual_lsir))
+        self.rrp_types_table.set_rows([{'rrp': k, 'type': P.rrp_types.get(k, 'onsite building'),
+                                        'outdoor': P.manual_lsir.get(k, {}).get('outdoor'),
+                                        'indoor': P.manual_lsir.get(k, {}).get('indoor')} for k in locs])
         self.rrm_table.set_rows(P.rrm)
         rows = P.report.get('identity_rows') or [{'kind': '', 'old': o, 'new': n} for o, n in P.report.get('replace_map', [])]
         self.replace_table.set_rows(rows)
         self.old_terms.setText(', '.join(P.report.get('old_terms', [])))
         self.check_doc.set_path('')
+        self._generated = False
+        self.update_status()
         self.write_conc.setChecked(P.report.get('write_conclusions', True))
         self.conc_edit.setPlainText('\n'.join(P.report.get('conclusions', [])))
         self.rec_edit.setPlainText('\n'.join(P.report.get('recommendations', [])))
@@ -999,12 +1335,20 @@ class MainWindow(QMainWindow):
 
         def done(P):
             self.collect()
+            found = self.project.suggest_paths()
             rrp_names = list(self.R.rrp) if self.R and self.R.rrp else None
+            if not rrp_names and self.project.paths.get('rrp_export'):
+                try:
+                    from ..pipeline import load_rrp
+                    rrp_names = list(load_rrp(self.project.paths['rrp_export']))
+                except Exception:
+                    rrp_names = None
             self.project.init_from_model(P, rrp_names)
-            if not self.project.paths.get('output_dir'):
-                self.project.paths['output_dir'] = os.path.join(os.path.dirname(path), 'QRA Tool Output')
             self.populate()
             self.recompute()
+            if found:
+                self.statusBar().showMessage('Found next to the study and selected: ' +
+                                             ', '.join(os.path.basename(p) for p in found.values()), 15000)
         self.run_bg(job, done, 'Reading SAFETI study')
 
     def load_report_template(self):
@@ -1072,21 +1416,29 @@ class MainWindow(QMainWindow):
                       [[r['Section']] + [r[c] for c in cats] + [r['Total']] for r in R.leak],
                       ['#FFF7DB' if not r['Total'] else None for r in R.leak])
         good = [r for r in R.people if 'error' not in r]
-        fill_readonly(self.people_table, ['Work group', 'LSIR out', 'LSIR in', 'IRPA total', 'PLL total', 'Criteria'],
-                      [[r['Work group'], r['LSIR outdoor'], r['LSIR indoor'], r['IRPA total'], r['PLL total'], r['Criteria']]
-                       for r in good], [CRITERIA_COLORS.get(r['Criteria']) for r in good])
+        opts = self._location_options()
+        if opts != getattr(self, '_last_loc_opts', None):
+            self._last_loc_opts = opts
+            self.workers_table.refresh_combo('rrp')
+        self._fill_people(R)
         if good:
             from ..report.charts import irpa_chart
             img = irpa_chart(R.people, os.path.join(self.tmp, 'irpa.png'))
             self.irpa_img.show_image(img)
-        if R.rrp and not self.rrp_types_table.rowCount():
-            self.rrp_types_table.set_rows([{'rrp': k, 'type': self.project.rrp_types.get(k, 'onsite building')} for k in R.rrp])
+        names = [r['rrp'] for r in self.rrp_types_table.rows() if r.get('rrp')]
+        if set(R.lsir or {}) - set(names) or not names:
+            self._fill_locations(R)
+        else:
+            self.rrp_types_table.set_column('source', [
+                (R.lsir.get(n) or {}).get('source', 'entered') for n in
+                [self.rrp_types_table.value(i, 'rrp') for i in range(self.rrp_types_table.rowCount())]])
         fill_readonly(self.exceed_table, ['RRP', 'Effect level', 'Frequency [/yr]', 'Criterion', 'Result'],
                       [[r['RRP'], r['Effect level'], r['Exceedance frequency [/yr]'], r['Criterion [/yr]'], r['Result']]
                        for r in R.exceed], [CRITERIA_COLORS.get(r['Result']) for r in R.exceed])
         fill_readonly(self.cba_table, ['Measure', 'ICAF [US$]', 'Decision'],
                       [[r['Measure'], f"{r['ICAF [US$]']:,.0f}" if r['ICAF [US$]'] else '-', r['Decision']] for r in R.cba])
         self._fill_qa()
+        self.update_status()
         self._fill_draft()
         if R.checklist:
             self._show_review(R.checklist)
@@ -1108,6 +1460,20 @@ class MainWindow(QMainWindow):
             files, R = res
             self.gen_btn.setEnabled(True)
             self._show_results(R)
+            self._generated = True
+            self.update_status()
+            self._report_path = files.get('Report')
+            self.open_report_btn.setEnabled(bool(self._report_path))
+            todo = sum(f.check in ('G01', 'G02') for f in R.findings)
+            err = sum(f.severity == 'ERROR' for f in R.findings)
+            self.gen_summary.setObjectName('okbanner' if not err else 'banner')
+            self.gen_summary.setText(
+                f'{len(files)} files produced. {todo} item(s) to complete are highlighted in yellow in the Word files; '
+                'generated draft text is highlighted in cyan. '
+                + (f'{err} QA error(s) - see QA checks.' if err else 'No QA errors.'))
+            self.gen_summary.style().unpolish(self.gen_summary)
+            self.gen_summary.style().polish(self.gen_summary)
+            self.gen_summary.show()
             if files.get('Report'):
                 self.review_doc.set_path(files['Report'])
             for k, p in files.items():

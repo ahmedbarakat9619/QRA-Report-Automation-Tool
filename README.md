@@ -42,17 +42,28 @@ artifact of the *Build Windows EXE* workflow run (Actions tab).
 
 ## The application
 
+The window is a guided workflow: the step list shows what is done (green), needs attention (amber) or is still to
+do (grey); each page starts with a short "what to do here" strip (hide it with *Hide tips*), and *Back / Next*
+buttons walk through the steps. The Project page has a **study readiness** checklist; click a line to go to its page.
+Double-click a QA finding to open the page where it is corrected.
+
 | Step | What you do |
 |---|---|
 | 1 Project | study identity (title, client, document no., revision, date, signatures), logos, and the files: SAFETI `.psux`, risk-ranking export, **previous report** (company template), previous appendices, figures folder, output folder |
 | 2 Scope | paste the scope of work → detected study types / hazards / facilities; tree of the report headings with include / exclude and the reason (editable) |
 | 3 SAFETI model | runs, sections, weathers, effect levels, scenario table with filter |
 | 4 Frequencies | sections (report name, description, basis, diameter, length) and parts count → live IOGP frequencies |
-| 5 People risk | worker groups ↔ RRPs, manning and exposure → LSIR / IRPA / PLL coloured by EGPC criteria, IRPA chart, building exceedance, ALARP measures and ICAF |
+| 5 People risk | worker groups: location(s), manning, hours / day, days / year → LSIR / IRPA / PLL coloured by EGPC criteria, IRPA chart; a **Status** column per group says what is missing; a group can split its time over several locations (*Several locations…*); LSIR of each location from the risk export or typed by hand; building exceedance, ALARP measures and ICAF |
 | 6 Report content | identity texts of the previous report and their new values; figure slots (auto-matched from the figures folder or assigned one by one, with preview); how each table is handled |
 | 7 QA checks | findings with severity, item, message and guideline reference; check any existing report |
 | 8 Expert review | guideline compliance checklist + score of the generated (or any) report; editable draft discussion / conclusions / recommendations and action plan; knowledge search (EN / AR) |
 | 9 Generate | full report, appendices, report tables + charts, study data workbook; log and produced files |
+
+When the `.psux` is selected, the tool also picks up the files next to it (risk ranking export, figures folder,
+previous appendices folder) when the choice is unambiguous, and fills blank manning from the SAFETI populations.
+
+IRPA of a worker group working at several locations: LSIR_eff = Σ (share of time × LSIR of the location), then
+IRPA = LSIR_eff × hours/24 × days/365 and PLL = IRPA × manning (outdoor and indoor separately).
 
 The project is saved as one file (`*.qraproj`); `python -m qra_tool project Study.qraproj` regenerates everything
 without the window.
@@ -78,6 +89,7 @@ figures replaced or left as placeholders, and anything still belonging to the ol
 | headings outside the scope (e.g. BLEVE, vent dispersion) | section removed |
 | numbered list under *Scope of work* | rewritten from the sections table |
 | tables recognised by caption: leak frequency, worst case, LSIR, IRPA, PLL, exceedance (level read from the caption), ignition sources | refilled with the new results, same formatting |
+| result "tables" that are pictures in the template (e.g. an Excel screenshot of the IRPA table) | replaced by a Word table with the new results in the template's table style |
 | study tables not computed (manning, information needs, valve rooms ...) | kept + yellow *REVIEW* note |
 | study figures (contours, footprints, LSIR maps, FN curve, exceedance curves ...) | new image, or yellow *INSERT FIGURE* placeholder |
 | pictures without caption | yellow *REVIEW* note |
@@ -121,7 +133,8 @@ the study file); the appendix notes state the definition used.
 | H01 | hole size inside its category (1-10 / 10-50 / 50-150 / >150 mm) | GL-008 8.3 |
 | S01-S02 | sections with identical inputs give identical results | model consistency |
 | M01-M02 | runs with SAFETI warnings / without discharge results | |
-| N01-N04 | section / RRP names consistent between model, inputs and risk export | |
+| N01-N04 | section / RRP names consistent between model, inputs and risk export; N03 worker group not calculated (what is missing) | |
+| N05 | worker group manning vs the persons of the SAFETI population of the same name | model consistency |
 | F01 | sections with zero leak frequency | |
 | R01-R03 | IRPA intolerable / ALARP (CBA required); building exceedance above criteria | GL-008 Annex E, GL-009 8.8.2.3, GL-010 |
 | D01-D03 | report typos (e.g. `5.03E8`), forbidden words, report values not reproduced by SAFETI results | |

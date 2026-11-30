@@ -44,6 +44,7 @@ class Results:
     cba: list = field(default_factory=list)
     findings: list = field(default_factory=list)
     understanding: object = None
+    lsir: dict = field(default_factory=dict)           # LSIR per location (export + entered)
     narrative: dict = field(default_factory=dict)      # expert draft text: discussion, conclusions, recommendations
     checklist: list = field(default_factory=list)      # guideline compliance review of the report
 
@@ -101,8 +102,10 @@ def compute(project: Project, log=print):
         R.rrp = load_rrp(paths['rrp_export'])
     R.leak, R.leak_detail = T.leak_frequencies(inp['sections'], inp['parts'],
                                                inp['settings'].get('IOGP 434-01 period') or '2006-2015')
+    R.lsir = T.lsir_table(R.rrp, inp['manual_lsir'])
+    if inp['workers']:
+        R.people = T.people_risk(R.rrp, inp['workers'], inp['manual_lsir'])
     if R.rrp:
-        R.people = T.people_risk(R.rrp, inp['workers'])
         R.exceed = T.exceedance_table(R.rrp, inp['rrp_types'])
         R.contrib = T.major_contributors(R.rrp)
     R.cba = cba_table(inp['rrm']) if inp['rrm'] else []
@@ -112,6 +115,7 @@ def compute(project: Project, log=print):
         f += V.check_weather(R.P) + V.check_effect_levels(R.P) + V.check_hole_sizes(R.P)
         f += V.check_identical_sections(R.P) + V.check_calculation_warnings(R.P)
         f += V.check_mapping(R.P, inp['sections'], inp['workers'], R.rrp)
+        f += V.check_manning(R.P, inp['workers'])
     f += V.check_people_risk(R.people) + V.check_exceedance(R.exceed)
     from .scope import understand_project
     from .knowledge.engine import check_against_model
@@ -374,6 +378,17 @@ def report_records(R, project):
                 row[f] = 100 * sum(x for o, x in r['by_outcome'][vul].items() if re.search(rx, o, re.I)) / tot
             rows.append(row)
         recs[key] = rows
+    tot_by, grand = {}, 0.0                               # overall share by event type (all locations, outdoor)
+    for name, r in (R.rrp or {}).items():
+        vul = next((v for v in r['risk'] if 'outdoor' in v.lower() and 'vulnerab' in v.lower()), None)
+        for o, x in (r['by_outcome'].get(vul, {}) if vul else {}).items():
+            tot_by[o] = tot_by.get(o, 0) + x
+            grand += x
+    if grand:
+        row = {'name': 'All locations'}
+        for f, rx in EVENT_TYPES:
+            row[f] = 100 * sum(x for o, x in tot_by.items() if re.search(rx, o, re.I)) / grand
+        recs['contrib_overall'] = [row]
     levels = {}
     names = list(R.rrp) if R.rrp else []
     for lv in dict.fromkeys(r['Effect level'] for r in R.exceed):

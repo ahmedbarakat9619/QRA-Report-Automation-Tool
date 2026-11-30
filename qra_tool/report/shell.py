@@ -29,6 +29,9 @@ def _pick_table(doc):
         sc = (3 if re.search(r'lsir|irpa|pll|frequenc|release', c['title'], re.I) else 0) + min(ncol, 6) + min(len(rows), 6)
         if sc > score:
             best, score = t, sc
+    if best is None:                                  # captions below tables / no captions: largest table
+        tbls = list(doc.element.body.iter(qn('w:tbl')))
+        best = max(tbls, key=lambda t: len(t.findall(qn('w:tr'))), default=None)
     return copy.deepcopy(best) if best is not None else None
 
 
@@ -81,16 +84,11 @@ def add_note(doc, text):
     return p
 
 
-def add_table(doc, header_rows, body_rows, first_col_weight=1.6, alternate=True, weights=None):
-    """Table with the template's table formatting (falls back to the built-in style)."""
-    proto = getattr(doc, '_qra_table_proto', None)
-    if proto is None:
-        from .word import add_table as plain
-        return plain(doc, header_rows[-1], body_rows)
+def styled_table(doc, proto, header_rows, body_rows, before_el, first_col_weight=1.6, alternate=True, weights=None):
+    """Table with the formatting of `proto` (a w:tbl of the template), inserted before `before_el`, fitted to the
+    page text width with no indent."""
     tbl = copy.deepcopy(proto)
-    sect = doc.element.body.find(qn('w:sectPr'))
-    sect.addprevious(tbl)
-    # fit the page text width, no indent (the copied table may carry its own indent / width)
+    before_el.addprevious(tbl)
     sec = doc.sections[-1]
     width = int((sec.page_width - sec.left_margin - sec.right_margin) / 635)       # EMU -> twips
     tblpr = tbl.find(qn('w:tblPr'))
@@ -105,10 +103,21 @@ def add_table(doc, header_rows, body_rows, first_col_weight=1.6, alternate=True,
     ind.set(qn('w:type'), 'dxa')
     tblpr.append(tw)
     tblpr.append(ind)
-    for p in tbl.iter(qn('w:ind')):                                                # cell paragraph indents
+    for p in list(tbl.iter(qn('w:ind'))):                                          # cell paragraph indents
         p.getparent().remove(p)
     t = Table(tbl, doc._body)
     rebuild_table(t, header_rows, body_rows, first_col_weight=first_col_weight, alternate=alternate,
                   total_width=width, weights=weights)
+    return t
+
+
+def add_table(doc, header_rows, body_rows, first_col_weight=1.6, alternate=True, weights=None):
+    """Table with the template's table formatting (falls back to the built-in style)."""
+    proto = getattr(doc, '_qra_table_proto', None)
+    if proto is None:
+        from .word import add_table as plain
+        return plain(doc, header_rows[-1], body_rows)
+    sect = doc.element.body.find(qn('w:sectPr'))
+    t = styled_table(doc, proto, header_rows, body_rows, sect, first_col_weight, alternate, weights)
     sect.addprevious(OxmlElement('w:p'))
     return t

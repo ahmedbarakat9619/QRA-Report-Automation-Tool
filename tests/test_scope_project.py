@@ -104,4 +104,36 @@ def test_project_roundtrip(tmp_path):
     q = Project.load(f)
     inp = q.inputs()
     assert q.profile['project_title'] == 'Test' and inp['sections'][0]['diameter_inch'] == 36.0
-    assert [w['work_group'] for w in inp['workers']] == ['Ops']
+    assert [w['work_group'] for w in inp['workers']] == ['Ops', 'Incomplete']   # kept, reported as incomplete
+    from qra_tool.risk.people import irpa_table
+    rows = irpa_table(inp['workers'], {'CR': {'outdoor': 1e-4, 'indoor': 1e-5}})
+    assert rows[0]['Status'] == 'OK' and 'enter manning' in rows[1]['error']
+
+
+def test_manning_from_model_and_paths(tmp_path):
+    from qra_tool.project import match_population
+    pops = {'Admin building': 89.0, 'Guard House': 3.0}
+    assert match_population('ADMIN BUILDING', pops) == 'Admin building'
+    assert match_population('Guard Huose', pops) == 'Guard House'
+    assert match_population('Jetty', pops) is None
+
+    class FakeP:
+        def populations(self):
+            return [{'name': n, 'persons': v} for n, v in pops.items()]
+    p = Project()
+    p.workers = [{'work_group': 'Admin Building', 'rrp': 'Admin Building', 'manning': None},
+                 {'work_group': 'Guards', 'rrp': 'Guard House', 'manning': 5}]
+    assert p.fill_manning_from_model(FakeP()) == ['Admin Building']
+    assert p.workers[0]['manning'] == 89.0 and p.workers[1]['manning'] == 5
+    from qra_tool.validation import check_manning
+    f = check_manning(FakeP(), p.workers)
+    assert [x.check for x in f] == ['N05'] and 'Guards' in f[0].item
+    d = tmp_path / 'study'
+    d.mkdir()
+    (d / 'm.psux').write_bytes(b'x')
+    (d / 'IR_Ranking_Grid.xlsx').write_bytes(b'x')
+    (d / 'Figures').mkdir()
+    p.paths['psux'] = str(d / 'm.psux')
+    found = p.suggest_paths()
+    assert found['rrp_export'].endswith('IR_Ranking_Grid.xlsx') and found['figures_dir'].endswith('Figures')
+    assert p.paths['output_dir'].endswith('QRA Tool Output')

@@ -108,12 +108,13 @@ def read_input_workbook(path):
             out['parts'].append({'section': str(r[0]).strip(), 'equipment': str(r[1]).strip(),
                                  'size_mm': float(r[2]), 'count': float(r[3])})
     for r in _rows(wb['Workers']):
+        from .risk.people import _num
         r = list(r) + [None] * 6
-        if r[2] is None or r[3] is None or r[4] is None:
+        if not (r[0] or r[1]):
             continue
-        out['workers'].append({'work_group': str(r[0]).strip(), 'rrp': str(r[1]).strip(), 'manning': float(r[2]),
-                               'hours_per_day': float(r[3]), 'days_per_year': float(r[4]),
-                               'population': (r[5] or 'worker').strip().lower()})
+        out['workers'].append({'work_group': str(r[0] or '').strip(), 'rrp': str(r[1] or '').strip(),
+                               'manning': _num(r[2]), 'hours_per_day': _num(r[3]), 'days_per_year': _num(r[4]),
+                               'population': str(r[5] or 'worker').strip().lower()})
     for r in _rows(wb['RRPs']):
         out['rrp_types'][str(r[0]).strip()] = (r[1] or 'onsite building').strip().lower()
     for r in _rows(wb['RRM']):

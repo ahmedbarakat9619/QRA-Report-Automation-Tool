@@ -14,6 +14,13 @@ QListWidget#nav {{ background: transparent; border: none; color: #D6E2EE; outlin
 QListWidget#nav::item {{ padding: 11px 14px; margin: 2px 8px; border-radius: 8px; }}
 QListWidget#nav::item:hover {{ background: #173A63; }}
 QListWidget#nav::item:selected {{ background: {ACCENT}; color: white; font-weight: 600; }}
+QListWidget#nav::item:disabled {{ padding: 14px 14px 2px 18px; margin: 0; }}
+QFrame#guide {{ background: #E8F5FB; border: 1px solid #BFE3F3; border-radius: 10px; color: {NAVY}; }}
+QPushButton#flat {{ border: none; background: transparent; color: {ACCENT}; text-decoration: underline; }}
+QLabel#banner {{ background: #FFF6DB; border: 1px solid #F1D98B; border-radius: 8px; padding: 8px 12px; color: #6B5300; }}
+QLabel#okbanner {{ background: #E7F5EC; border: 1px solid #B5DEC4; border-radius: 8px; padding: 8px 12px; color: #1E6B3E; }}
+QPushButton#checkrow {{ border: none; background: transparent; text-align: left; padding: 5px 6px; color: {NAVY}; }}
+QPushButton#checkrow:hover {{ background: #EEF6FB; color: {ACCENT}; border-radius: 6px; }}
 QLabel#pagetitle {{ font-size: 17pt; font-weight: 700; color: {NAVY}; }}
 QLabel#pagesub {{ color: #5B6B7B; }}
 QFrame#card {{ background: white; border: 1px solid #E1E6EC; border-radius: 12px; }}

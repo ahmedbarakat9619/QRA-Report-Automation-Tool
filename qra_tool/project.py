@@ -1,7 +1,10 @@
 """A study project: everything the engineer enters, saved as one JSON file (*.qraproj)."""
 import json
 import os
+import re
 from dataclasses import dataclass, field, asdict
+
+from .risk.people import DEFAULT_HOURS, DEFAULT_DAYS
 
 PROFILE_FIELDS = [
     ('project_title', 'Study title (as in the header line)'),
@@ -27,6 +30,7 @@ class Project:
     parts: list = field(default_factory=list)          # {section, equipment, size_mm, count}
     workers: list = field(default_factory=list)        # {work_group, rrp, manning, hours_per_day, days_per_year, population}
     rrp_types: dict = field(default_factory=dict)
+    manual_lsir: dict = field(default_factory=dict)    # {rrp: {'outdoor': x, 'indoor': y}} typed by the engineer
     rrm: list = field(default_factory=list)
     settings: dict = field(default_factory=lambda: {'iogp_period': '2006-2015', 'forbidden_words': ''})
     report: dict = field(default_factory=lambda: {'replace_map': [], 'old_terms': [], 'sections': {}, 'figures': {},
@@ -77,11 +81,60 @@ class Project:
         for r in names:
             btype, pop = classify_rrp(r)
             if r not in have:
-                self.workers.append({'work_group': r, 'rrp': r, 'manning': None, 'hours_per_day': None,
-                                     'days_per_year': None, 'population': pop})
+                self.workers.append({'work_group': r, 'rrp': r, 'manning': None, 'hours_per_day': DEFAULT_HOURS,
+                                     'days_per_year': DEFAULT_DAYS, 'population': pop})
             self.rrp_types.setdefault(r, btype)
+        self.fill_manning_from_model(P)
         if not self.profile.get('project_title'):
             self.profile['project_title'] = P.title or ''
+
+    def fill_manning_from_model(self, P):
+        """Blank manning of a worker group <- persons of the SAFETI population with the same (or a very close)
+        name. Returns the names filled."""
+        pops = {p['name']: p['persons'] for p in P.populations() if p.get('persons')}
+        done = []
+        for w in self.workers:
+            if w.get('manning') not in (None, ''):
+                continue
+            m = match_population(w.get('work_group') or w.get('rrp'), pops) or match_population(w.get('rrp'), pops)
+            if m:
+                w['manning'] = pops[m]
+                done.append(w.get('work_group') or w.get('rrp'))
+        return done
+
+    def suggest_paths(self):
+        """Fill empty paths with the files found next to the SAFETI study (only when the choice is unambiguous)."""
+        psux = self.paths.get('psux')
+        if not psux or not os.path.exists(psux):
+            return {}
+        found = {}
+        roots = [os.path.dirname(psux), os.path.dirname(os.path.dirname(psux))]
+        def scan(rx, want_dir=False, ext=()):
+            hits = []
+            for r in roots:
+                try:
+                    names = os.listdir(r)
+                except OSError:
+                    continue
+                for n in names:
+                    p = os.path.join(r, n)
+                    if want_dir != os.path.isdir(p) or n.startswith('~$'):
+                        continue
+                    if ext and not n.lower().endswith(ext):
+                        continue
+                    if re.search(rx, n, re.I):
+                        hits.append(p)
+            return hits
+        rules = [('rrp_export', scan(r'rank|rrp|risk.?result|ir.?grid', ext=('.xlsx',))),
+                 ('figures_dir', scan(r'figure|image|picture|graph', want_dir=True)),
+                 ('appendix_templates', scan(r'appendi|template', want_dir=True))]
+        for key, hits in rules:
+            if not self.paths.get(key) and len(hits) == 1:
+                self.paths[key] = hits[0]
+                found[key] = hits[0]
+        if not self.paths.get('output_dir'):
+            self.paths['output_dir'] = os.path.join(os.path.dirname(psux), 'QRA Tool Output')
+        return found
 
     def import_excel(self, path):
         from .inputs import read_input_workbook
@@ -97,9 +150,10 @@ class Project:
     # ------------------------------------------------------------------ for the engine
     def inputs(self):
         """Same structure as inputs.read_input_workbook()."""
-        workers = [w for w in self.workers if all(w.get(k) not in (None, '') for k in ('manning', 'hours_per_day', 'days_per_year'))]
-        workers = [{**w, 'manning': float(w['manning']), 'hours_per_day': float(w['hours_per_day']),
-                    'days_per_year': float(w['days_per_year'])} for w in workers]
+        # incomplete worker rows are kept: the calculation reports what is missing instead of dropping them
+        workers = [{**w, 'manning': _num(w.get('manning')), 'hours_per_day': _num(w.get('hours_per_day')),
+                    'days_per_year': _num(w.get('days_per_year'))} for w in self.workers
+                   if str(w.get('work_group') or '').strip() or str(w.get('rrp') or '').strip()]
         fw = self.settings.get('forbidden_words') or ''
         return {'settings': {'Project title': self.profile.get('project_title'), 'IOGP 434-01 period': self.settings.get('iogp_period')},
                 'sections': [{**s, 'include': bool(s.get('include', True)),
@@ -108,6 +162,8 @@ class Project:
                 'parts': [{**p, 'size_mm': float(p['size_mm']), 'count': float(p['count'])} for p in self.parts
                           if p.get('equipment') and _num(p.get('size_mm')) and _num(p.get('count'))],
                 'workers': workers, 'rrp_types': self.rrp_types, 'rrm': self.rrm,
+                'manual_lsir': {k: {'outdoor': _num(v.get('outdoor')), 'indoor': _num(v.get('indoor'))}
+                                for k, v in (self.manual_lsir or {}).items()},
                 'forbidden_words': [w.strip() for w in str(fw).split(',') if w.strip()]}
 
     def folder(self):
@@ -115,7 +171,19 @@ class Project:
 
 
 def _num(v):
-    try:
-        return float(v) if v not in (None, '') else None
-    except (TypeError, ValueError):
+    from .risk.people import _num as parse
+    return parse(v)
+
+
+def match_population(name, pops):
+    """SAFETI population name for a worker group / location name (case and punctuation ignored, small typos)."""
+    import difflib
+    from .risk.people import norm_name
+    if not name:
         return None
+    k = norm_name(name)
+    by = {norm_name(p): p for p in pops}
+    if k in by:
+        return by[k]
+    close = difflib.get_close_matches(k, list(by), n=1, cutoff=0.85)
+    return by[close[0]] if close else None

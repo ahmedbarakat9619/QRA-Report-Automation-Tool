@@ -149,3 +149,28 @@ def test_header_driven_tables_and_caption_above(tmp_path):
     assert [c.text for c in nd.tables[1].rows[1].cells] == ['Operators', '3.00E-07', '4', '']
     assert any('Occupational' in t for t in todo)            # unmapped column reported
     assert len(nd.inline_shapes) == 1 and not any('INSERT FIGURE' in x for x in text)
+
+
+def test_picture_table_replaced_by_generated_table(tmp_path):
+    d = Document()
+    d.add_heading('RESULTS', 1)
+    d.add_paragraph('Table 1 LSIR Values for Selected Risk Ranking Point')
+    t = d.add_table(rows=2, cols=2)
+    t.cell(0, 0).text, t.cell(0, 1).text = 'Location', 'LSIR'
+    d.add_paragraph('Table 2 IRPA for Each worker group')
+    d.add_paragraph('IRPA calculations for the old site:')
+    d.add_paragraph().add_run().add_picture(_png(os.path.join(str(tmp_path), 'shot.png')), width=Cm(4))
+    d.add_heading('CONCLUSION', 1)
+    src = str(tmp_path / 'prev.docx')
+    d.save(src)
+    out = str(tmp_path / 'new.docx')
+    recs = {'people': [{'name': 'Operators', 'rrp': 'CR', 'manning': 4.0, 'exposure': 0.25, 'irpa_out': 1e-5,
+                        'irpa_in': 1e-7, 'irpa_total': 1.01e-5, 'criteria': 'ALARP', 'lsir_out': 4e-5,
+                        'lsir_in': 4e-7, 'lsir_total': 4.04e-5}]}
+    build_report(BuildInput(base_report=src, out_path=out, records=recs), log=lambda *a: None)
+    nd = Document(out)
+    assert len(nd.tables) == 2
+    irpa = nd.tables[1]
+    assert irpa.rows[0].cells[0].text == 'Worker group' and irpa.rows[1].cells[0].text == 'Operators'
+    assert 'ALARP' in [c.text for c in irpa.rows[1].cells]
+    assert not any(X.has_drawing(p._p) for p in nd.paragraphs)
